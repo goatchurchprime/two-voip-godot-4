@@ -2,6 +2,7 @@
 
 #include "audio_stream_opus.h"
 #include "conditioner_object.h"
+#include "opus_codec_effect.h"
 #include "two_voip_opus_encoder.h"
 #include "webrtc_conditioner_object.h"
 
@@ -20,6 +21,8 @@ void initialize_two_voip_module(ModuleInitializationLevel p_level) {
     ClassDB::register_class<AudioStreamOpus>();
     ClassDB::register_class<AudioStreamPlaybackOpus>();
     ClassDB::register_class<TwoVoipOpusEncoder>();
+    ClassDB::register_internal_class<AudioEffectOpusCodecInstance>();
+    ClassDB::register_class<AudioEffectOpusCodec>();
     ClassDB::register_class<TwoVoipConditioner>();
     ClassDB::register_class<TwoVoipWebRTCConditioner>();
 
