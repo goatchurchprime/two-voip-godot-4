@@ -39,6 +39,70 @@ TwoVoIP development, run `nix develop`, `scons build_dependencies`, then
 `scons`. This compiles the pinned Opus, RNNoise, and WebRTC submodule sources
 before rebuilding the extension in the addon's library directory.
 
+## Auditioning Opus on a bus
+
+Add **OpusCodec** (`AudioEffectOpusCodec`) in Godot's Audio panel and play audio through that bus.
+Select the effect to edit it in the Inspector. For a running game, edit the
+live resource in that process. The effect sends no packets over the network.
+Each instance encodes and immediately decodes its own stream.
+
+Use **Latency Matched Bypass** for listening comparisons. It crossfades over
+5 ms to the original stereo signal delayed by one packet, Opus lookahead
+and the paired SpeexDSP filter delays (rounded to the nearest bus sample).
+The codec keeps running. Godot's bus checkbox instead skips the whole effect,
+including its delay, and freezes its state. For a fresh measurement after
+hard bypass, let silence run through the enabled effect before playback.
+
+| Inspector control | Meaning |
+| --- | --- |
+| Bitrate, Complexity | Total bits/s and encoder effort from 0 to 10 |
+| Application | VoIP, Audio or Restricted Low Delay |
+| Signal Type | Auto, Voice or Music hint, independent of the application |
+| Frame Duration | 2.5, 5, 10, 20, 40 or 60 ms (indices 0 through 5) |
+| Channels | Mono downmix duplicated on output, or stereo |
+| Opus Sample Rate | 8000, 12000, 16000, 24000 or 48000 Hz. Equal bus and codec rates skip both resamplers |
+| Rate Control | VBR, constrained VBR or CBR |
+| Bandwidth | Auto or a requested passband from narrow to full, limited by the sample rate and codec mode |
+| DTX, Inband FEC, Packet Loss Percent | Encoder controls only. No packet loss is injected and the decoder receives every packet |
+
+Settings take effect at packet boundaries. Changing application, frame duration,
+channels or codec rate resets the stream and primes a new packet, so expect
+a brief interruption. The other settings retain codec history. Short packets
+and restricted low delay constrain which speech features libopus can use.
+
+For a reference measurement use a 48 kHz bus, 48 kHz Opus, Audio, 20 ms
+and matched bypass. The expected delay is 960 + 312 = 1272 samples.
+A coded correlation peak can move slightly with signal content and settings.
+The bus delay has three components. The effect deliberately buffers one
+complete packet, rounded up to a whole bus sample. It queries libopus for
+the codec lookahead. When rates differ it also adds the input filter delay
+and the output filter delay converted to bus samples. It never rounds
+each successive packet separately. These figures exclude device I/O,
+network transport and jitter buffering.
+
+Measured in Godot 4.6 with 20 ms packets, Audio, 96 kbps stereo, default
+SpeexDSP quality and a 48 kHz mix. The matched bypass and encoded peaks
+agreed to the sample in this run.
+
+| Opus rate | Total bus samples | Total delay | Both resamplers |
+| --- | ---: | ---: | ---: |
+| 48 kHz | 1272 | 26.50 ms | 0 ms |
+| 24 kHz | 1400 | 29.17 ms | 2.67 ms |
+| 16 kHz | 1464 | 30.50 ms | 4.00 ms |
+| 12 kHz | 1528 | 31.83 ms | 5.33 ms |
+| 8 kHz | 1656 | 34.50 ms | 8.00 ms |
+
+At a 44.1 kHz mix with 48 kHz Opus, even the highest rate uses both
+resamplers. We measured 1234 dry samples (27.98 ms) and 1233 coded samples.
+
+To migrate an experimental saved bus, change the resource type from
+`OpusCodecFilter` to `AudioEffectOpusCodec`. The properties are unchanged.
+Run the mixer regression with Godot 4.6 after building and importing the project.
+
+```sh
+godot4 --headless --path . --script res://tests/opus_codec_effect_smoke.gd
+```
+
 ## Minimal example
 
 This module contains the minimal wrapper for the `TwoVoipMic` and `TwoVoipSpeaker` from `voiphelper`.
