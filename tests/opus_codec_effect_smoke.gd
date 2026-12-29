@@ -28,6 +28,7 @@ func _run():
 		tap.buffer_length = 2.0
 	for item in [before, effect, after]:
 		AudioServer.add_bus_effect(bus, item)
+	var instance = AudioServer.get_bus_effect_instance(bus, 1)
 	root.add_child(player)
 	player.bus = "CodecTest"
 	var wav := AudioStreamWAV.new()
@@ -47,6 +48,7 @@ func _run():
 	for hz in [48000, 24000, 16000, 12000, 8000]:
 		effect.opus_sample_rate = hz
 		var dry := await _capture(true, n)
+		_check(instance.get_delay_frames() == dry, "reported delay differs from bypass at %d Hz" % hz)
 		var wet := await _capture(false, n)
 		print("mix=", rate, " opus=", hz, " bypass=", dry, " encoded=", wet)
 		_check(dry >= rate * 0.026 and dry < rate * 0.045, "unexpected dry delay")
@@ -67,6 +69,7 @@ func _run():
 		effect.inband_fec = index % 2 == 1
 		effect.packet_loss_percent = index * 5
 		var delay := await _capture(true, n)
+		_check(instance.get_delay_frames() == delay, "reported delay differs at frame duration %d" % index)
 		var ms: float = [2.5, 5, 10, 20, 40, 60][index]
 		var expected := ceilf(ms * rate / 1000) + roundf(rate * (0.0025 if index % 3 == 2 else 0.0065))
 		_check(delay >= expected and delay <= expected + rate * 0.01, "frame duration %s: %d" % [ms, delay])

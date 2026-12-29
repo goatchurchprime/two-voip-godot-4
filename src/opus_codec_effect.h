@@ -77,10 +77,12 @@ class AudioEffectOpusCodecInstance : public AudioEffectInstance {
     Processor *processor = nullptr;
 
 protected:
-    static void _bind_methods() {}
+    static void _bind_methods();
 
 public:
     ~AudioEffectOpusCodecInstance() override;
+    // Last applied delay in mix-rate frames, or -1 before configuration.
+    int get_delay_frames() const;
     void _process(const void *src, AudioFrame *dst, int32_t count) override;
     bool _process_silence() const override { return true; }
 };

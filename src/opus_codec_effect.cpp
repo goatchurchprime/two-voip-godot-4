@@ -30,6 +30,10 @@ void AudioEffectOpusCodec::_bind_methods() {
 #undef BIND_CODEC
 }
 
+void AudioEffectOpusCodecInstance::_bind_methods() {
+    ClassDB::bind_method(D_METHOD("get_delay_frames"), &AudioEffectOpusCodecInstance::get_delay_frames);
+}
+
 struct AudioEffectOpusCodecInstance::Processor {
     // Keep both directions streaming. At 44.1 kHz, a 2.5 ms packet spans
     // 110.25 frames: rounding every packet independently would drift.
@@ -51,6 +55,7 @@ struct AudioEffectOpusCodecInstance::Processor {
     int packet_frames = 0;
     int filled = 0;
     int delay = 0;
+    std::atomic<int> published_delay{ -1 };
     float bypass = 0;
     float input[2880 * 2]; // 60 ms at 48 kHz, stereo
     float decoded[2880 * 2];
@@ -132,6 +137,7 @@ struct AudioEffectOpusCodecInstance::Processor {
                 opus_encoder_ctl(encoder, OPUS_SET_INBAND_FEC(int(s.inband_fec))) ||
                 opus_encoder_ctl(encoder, OPUS_SET_PACKET_LOSS_PERC(int(s.packet_loss_percent)))) return false;
         active = s;
+        published_delay.store(delay, std::memory_order_relaxed);
         return true;
     }
 
@@ -211,6 +217,10 @@ Ref<AudioEffectInstance> AudioEffectOpusCodec::_instantiate() {
 
 AudioEffectOpusCodecInstance::~AudioEffectOpusCodecInstance() {
     if (processor) memdelete(processor);
+}
+
+int AudioEffectOpusCodecInstance::get_delay_frames() const {
+    return processor ? processor->published_delay.load(std::memory_order_relaxed) : -1;
 }
 
 void AudioEffectOpusCodecInstance::_process(const void *src, AudioFrame *dst, int32_t count) {
