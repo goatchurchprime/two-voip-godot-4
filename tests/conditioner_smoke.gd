@@ -15,6 +15,8 @@ func _initialize() -> void:
 		source[frame] = (noise_state / float(0x7fffffff) - 0.5) * 0.3
 
 	var conditioner := TwoVoipWebRTCConditioner.new()
+	assert(is_nan(conditioner.get_echo_return_loss_db()))
+	assert(is_nan(conditioner.get_echo_return_loss_enhancement_db()))
 	conditioner.set_echo_cancel_enabled(true)
 	conditioner.set_denoising_level(TwoVoipWebRTCConditioner.DENOISING_MODERATE)
 	conditioner.set_agc_enabled(true)
@@ -44,6 +46,10 @@ func _initialize() -> void:
 			microphone[frame] = Vector2(microphone_sample, microphone_sample)
 		var conditioned := conditioner.condition(microphone, playback)
 		assert(conditioned.size() == OUTPUT_CHUNK)
+		if chunk % 25 == 24:
+			print("AEC at %.1f s: delay %d ms, ERL %.2f dB, ERLE %.2f dB" % [
+				(chunk + 1) * 0.02, conditioner.get_stream_delay_ms(),
+				conditioner.get_echo_return_loss_db(), conditioner.get_echo_return_loss_enhancement_db()])
 		if chunk >= 150:
 			for frame in microphone:
 				input_energy += frame.length_squared()
@@ -54,6 +60,8 @@ func _initialize() -> void:
 
 	var energy_ratio := (output_energy / output_frames) / (input_energy / input_frames)
 	assert(energy_ratio < 0.1)
+	assert(is_finite(conditioner.get_echo_return_loss_db()))
+	assert(is_finite(conditioner.get_echo_return_loss_enhancement_db()))
 	assert(conditioner.get_peak() > 0.0)
 	assert(conditioner.get_rms() > 0.0)
 

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 #include <godot_cpp/core/class_db.hpp>
 #include <godot_cpp/variant/utility_functions.hpp>
@@ -26,6 +27,8 @@ void TwoVoipWebRTCConditioner::_bind_methods() {
     ClassDB::bind_method(D_METHOD("set_agc_enabled", "enabled"), &TwoVoipWebRTCConditioner::set_agc_enabled);
     ClassDB::bind_method(D_METHOD("set_stream_delay_ms", "stream_delay_ms"), &TwoVoipWebRTCConditioner::set_stream_delay_ms);
     ClassDB::bind_method(D_METHOD("get_stream_delay_ms"), &TwoVoipWebRTCConditioner::get_stream_delay_ms);
+    ClassDB::bind_method(D_METHOD("get_echo_return_loss_db"), &TwoVoipWebRTCConditioner::get_echo_return_loss_db);
+    ClassDB::bind_method(D_METHOD("get_echo_return_loss_enhancement_db"), &TwoVoipWebRTCConditioner::get_echo_return_loss_enhancement_db);
     ClassDB::bind_method(D_METHOD("set_gain", "gain"), &TwoVoipWebRTCConditioner::set_gain);
     ClassDB::bind_method(D_METHOD("get_gain"), &TwoVoipWebRTCConditioner::get_gain);
     ClassDB::bind_method(D_METHOD("get_peak"), &TwoVoipWebRTCConditioner::get_peak);
@@ -241,6 +244,24 @@ int TwoVoipWebRTCConditioner::get_stream_delay_ms() {
         return processor->GetStatistics().delay_ms.value_or(-1);
 #endif
     return -1;
+}
+
+double TwoVoipWebRTCConditioner::get_echo_return_loss_db() const {
+    constexpr double unavailable = std::numeric_limits<double>::quiet_NaN();
+#ifdef WEBRTC_APM
+    if (processor)
+        return processor->GetStatistics().echo_return_loss.value_or(unavailable);
+#endif
+    return unavailable;
+}
+
+double TwoVoipWebRTCConditioner::get_echo_return_loss_enhancement_db() const {
+    constexpr double unavailable = std::numeric_limits<double>::quiet_NaN();
+#ifdef WEBRTC_APM
+    if (processor)
+        return processor->GetStatistics().echo_return_loss_enhancement.value_or(unavailable);
+#endif
+    return unavailable;
 }
 
 void TwoVoipWebRTCConditioner::set_gain(float p_gain) {

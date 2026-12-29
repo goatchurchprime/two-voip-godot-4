@@ -67,6 +67,8 @@ public:
     void set_agc_enabled(bool p_enabled);
     void set_stream_delay_ms(int p_stream_delay_ms);
     int get_stream_delay_ms();
+    double get_echo_return_loss_db() const;
+    double get_echo_return_loss_enhancement_db() const;
     void set_gain(float p_gain);
     float get_gain() const { return gain; }
     float get_peak() const { return last_peak; }
