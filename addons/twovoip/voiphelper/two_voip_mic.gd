@@ -85,7 +85,6 @@ func consume_application_resume() -> bool:
 		processtalkstreamends(false)
 	return true
 
-var echoframedelay = 0
 @warning_ignore("unused_parameter")
 func set_opus_values(p_opussamplerate, p_opusframedurationms, p_channels, p_opusbitrate, p_opuscomplexity, p_opusoptimizeforvoice, p_inband_perc, p_conditioner_backend):
 	var requested_echo_cancel := echobutton != null and echobutton.button_pressed
@@ -561,7 +560,6 @@ var captured_audio_chunk = null
 var audio_chunk = null
 var last_chunkmax = 0.0
 var speechnoiseprobability = 0.0
-var chirpbuffer = null
 
 var predicted_first_frame_time = 0.0
 func _process(_delta):
@@ -613,10 +611,6 @@ func _process(_delta):
 				print("captureframeslip ", captureframeslip)
 
 		audio_chunk = conditioner.condition(raw_audio_chunk, captured_audio_chunk)
-
-		if chirpbuffer != null and len(chirpbuffer) < 200:
-			chirpbuffer.append(raw_audio_chunk)
-			chirpbuffer.append(captured_audio_chunk)
 
 		if audio_chunk.size() != opus_chunk_size:
 			break

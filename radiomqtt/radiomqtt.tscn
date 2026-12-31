@@ -9,7 +9,6 @@
 [ext_resource type="Shader" uid="uid://bq3uv3u8jhu77" path="res://addons/twovoip/voiphelper/voxshader.gdshader" id="5_7rbsf"]
 [ext_resource type="AudioStream" uid="uid://bngnlpwvxk6r4" path="res://radiomqtt/onetwotwo.mp3" id="5_85ctl"]
 [ext_resource type="Script" uid="uid://bvc0jl61su4fd" path="res://addons/mqtt/simulated_broker.gd" id="6_qfww3"]
-[ext_resource type="AudioStream" uid="uid://vsu66o2xtyvk" path="res://radiomqtt/chirp.wav" id="6_vipbn"]
 [ext_resource type="Script" uid="uid://rr8tydt33rex" path="res://radiomqtt/mqtt_audio_packet_filter.gd" id="7_audio_filter"]
 
 [sub_resource type="StyleBoxFlat" id="StyleBoxFlat_kcsl6"]
@@ -286,36 +285,6 @@ text = "Automatic Gain Control"
 [node name="HBoxEchoCancel" type="HBoxContainer" parent="VBoxConditioning" unique_id=66060305]
 layout_mode = 2
 
-[node name="LabelGain" type="Label" parent="VBoxConditioning/HBoxEchoCancel" unique_id=567037244]
-layout_mode = 2
-text = "Gain:"
-
-[node name="GainManualSpinBox" type="SpinBox" parent="VBoxConditioning/HBoxEchoCancel" unique_id=236570719]
-layout_mode = 2
-tooltip_text = "Manual gain"
-theme = ExtResource("4_7rbsf")
-min_value = 0.1
-max_value = 50.0
-step = 0.1
-value = 1.0
-
-[node name="Label" type="Label" parent="VBoxConditioning/HBoxEchoCancel" unique_id=321113834]
-layout_mode = 2
-text = "Alignment Debug:"
-
-[node name="ChirpButton" type="Button" parent="VBoxConditioning/HBoxEchoCancel" unique_id=1817852951]
-layout_mode = 2
-text = "Chirp"
-
-[node name="Label2" type="Label" parent="VBoxConditioning/HBoxEchoCancel" unique_id=119730507]
-layout_mode = 2
-text = "FrameOffs:"
-
-[node name="FrameOffset" type="SpinBox" parent="VBoxConditioning/HBoxEchoCancel" unique_id=2142073605]
-layout_mode = 2
-theme = ExtResource("4_7rbsf")
-max_value = 500.0
-
 [node name="VoiceEcho" type="Button" parent="VBoxConditioning/HBoxEchoCancel" unique_id=689498876]
 layout_mode = 2
 toggle_mode = true
@@ -324,9 +293,6 @@ text = "VoiceEcho"
 [node name="AudioStreamVoiceEcho" type="AudioStreamPlayer" parent="VBoxConditioning/HBoxEchoCancel" unique_id=2102635565]
 stream = ExtResource("5_85ctl")
 volume_db = 10.0
-
-[node name="AudioStreamChirp" type="AudioStreamPlayer" parent="VBoxConditioning/HBoxEchoCancel" unique_id=1085107591]
-stream = ExtResource("6_vipbn")
 
 [node name="VBoxFrameLength" type="VBoxContainer" parent="." unique_id=801652356]
 layout_mode = 2
@@ -382,6 +348,19 @@ popup/item_3/id = 5
 [node name="LabResampleFrameLength" type="Label" parent="VBoxFrameLength/HBoxOpusFrame" unique_id=104965148]
 layout_mode = 2
 text = "0 samples"
+
+[node name="LabelGain" type="Label" parent="VBoxFrameLength/HBoxOpusFrame" unique_id=567037244]
+layout_mode = 2
+text = "Gain:"
+
+[node name="GainManualSpinBox" type="SpinBox" parent="VBoxFrameLength/HBoxOpusFrame" unique_id=236570719]
+layout_mode = 2
+tooltip_text = "Manual gain"
+theme = ExtResource("4_7rbsf")
+min_value = 0.1
+max_value = 50.0
+step = 0.1
+value = 1.0
 
 [node name="HBoxOpusExtra" type="HBoxContainer" parent="VBoxFrameLength" unique_id=920431574]
 layout_mode = 2
@@ -830,8 +809,7 @@ offset_bottom = 23.0
 text = "sil"
 
 [connection signal="gui_input" from="HBoxMicTalk/VoxThreshold" to="." method="_on_vox_threshold_gui_input"]
-[connection signal="value_changed" from="VBoxConditioning/HBoxEchoCancel/GainManualSpinBox" to="." method="_on_gain_manual_spin_box_value_changed"]
-[connection signal="pressed" from="VBoxConditioning/HBoxEchoCancel/ChirpButton" to="." method="_on_chirp_button_pressed"]
+[connection signal="value_changed" from="VBoxFrameLength/HBoxOpusFrame/GainManualSpinBox" to="." method="_on_gain_manual_spin_box_value_changed"]
 [connection signal="toggled" from="VBoxConditioning/HBoxEchoCancel/VoiceEcho" to="." method="_on_voice_echo_toggled"]
 [connection signal="pressed" from="VBoxPlayback/HBoxPlaycount/Play" to="." method="_on_play_pressed"]
 [connection signal="item_selected" from="VBoxPlayback/HBoxPlaycount/VBoxExpt/SavOptions" to="." method="_on_sav_options_item_selected"]

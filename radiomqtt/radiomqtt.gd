@@ -136,7 +136,7 @@ func updatesamplerates():
 			$VBoxFrameLength/HBoxOpusExtra/OptimizeForVoice.button_pressed,
 			int($VBoxFrameLength/HBoxOpusExtra/FecSpinBox.value),
 			$TwoVoipMic.ConditionerBackend.WEBRTC)
-	$TwoVoipMic.set_gain($VBoxConditioning/HBoxEchoCancel/GainManualSpinBox.value)
+	$TwoVoipMic.set_gain($VBoxFrameLength/HBoxOpusFrame/GainManualSpinBox.value)
 	var has_webrtc = $TwoVoipMic.conditioner != null and $TwoVoipMic.conditioner.has_voice_processing()
 	echo.disabled = not has_webrtc or not rates_match
 	denoise.disabled = echo.disabled
@@ -330,69 +330,3 @@ func _selected_fault_packet_kind() -> String:
 
 func _on_voice_echo_toggled(toggled_on):
 	$VBoxConditioning/HBoxEchoCancel/AudioStreamVoiceEcho.playing = toggled_on
-
-var chirpdata = null
-var leafvals = [ -1, -1 ]
-var echoframedelay = 0
-var conditioner_delay_frames = 0
-func findchirp(leafoffset, chirpdata, chirpbuffer, twovoipmic):
-	var best_score := -1.0
-	var best_frame := -1
-	var frame = 0
-	var chunk = leafoffset
-	var chunkframe = 0
-	while true:
-		var score:= 0.0
-		var lchunk = chunk
-		var lchunkframe = chunkframe
-		for j in range(len(chirpdata)):
-			var s = chirpbuffer[lchunk][lchunkframe]
-			score += chirpdata[j].x*(s.x + s.y)
-			lchunkframe += 1
-			if lchunkframe >= len(chirpbuffer[lchunk]):
-				lchunk += 2
-				if lchunk >= len(chirpbuffer):
-					lchunk = -1
-					break
-				lchunkframe = 0
-		if lchunk == -1:
-			break
-		if absf(score) > best_score:
-			best_score = absf(score)
-			best_frame = frame
-		frame += 1
-		chunkframe += 1
-		if chunkframe >= len(chirpbuffer[chunk]):
-			chunk += 2
-			if chunk >= len(chirpbuffer):
-				break
-			chunkframe = 0
-	print(leafoffset, "  frame ", best_frame, " score: ", best_score)
-	leafvals[leafoffset] = best_frame
-	if leafvals[1-leafoffset] != -1:
-		echoframedelay = leafvals[0] - leafvals[1]
-		twovoipmic.echoframedelay = leafvals[0] - leafvals[1]
-		prints(" -- echoframedelay ", echoframedelay, " echoest ", conditioner_delay_frames)
-	return best_frame
-
-
-func _on_chirp_button_pressed():
-	$VBoxConditioning/HBoxEchoCancel/AudioStreamChirp.play()
-	$TwoVoipMic.chirpbuffer = [ ]
-	await get_tree().create_timer(0.5).timeout
-	var chirpbuffer = $TwoVoipMic.chirpbuffer
-	var lcaptureframeslip = $TwoVoipMic.captureframeslip
-	$TwoVoipMic.chirpbuffer = null
-	print("chirpbuffer ", len(chirpbuffer))
-	if chirpdata == null:
-		var d :PackedByteArray = $VBoxConditioning/HBoxEchoCancel/AudioStreamChirp.stream.get_data()
-		chirpdata = PackedVector2Array()
-		chirpdata.resize(len(d)/4)
-		for i in range(len(chirpdata)):
-			chirpdata[i] = Vector2(d.decode_s16(i*4)/32768.0, d.decode_s16(i*4+2)/32768.0)
-	leafvals = [ -1, -1 ]
-	if $TwoVoipMic.conditioner.has_method("get_stream_delay_ms"):
-		conditioner_delay_frames = roundi($TwoVoipMic.conditioner.get_stream_delay_ms()/1000.0*AudioServer.get_input_mix_rate())
-	WorkerThreadPool.add_group_task(findchirp.bind(chirpdata, chirpbuffer, $TwoVoipMic), 2)
-	#WorkerThreadPool.add_group_task(findchirp.bind(chirpdata, chirpbuffer), 1))
-	
