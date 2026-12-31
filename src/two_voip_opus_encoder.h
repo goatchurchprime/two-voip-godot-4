@@ -3,7 +3,7 @@
 
 #include <godot_cpp/classes/ref_counted.hpp>
 #include <godot_cpp/variant/packed_byte_array.hpp>
-#include <godot_cpp/variant/packed_vector2_array.hpp>
+#include <godot_cpp/variant/packed_float32_array.hpp>
 
 #include "opus.h"
 
@@ -21,8 +21,7 @@ public:
 
 private:
     OpusEncoder *encoder = nullptr;
-    int sample_rate = 0;
-    int channels = 0;
+    float gain = 1.0F;
     int frame_size = 0;
     int bitrate = 0;
     int complexity = 0;
@@ -37,8 +36,10 @@ protected:
 public:
     static String get_version_info();
     Error initialize(int p_sample_rate, int p_channels, int p_frame_size);
-    PackedByteArray encode_chunk(const PackedVector2Array &p_audio_frames,
+    PackedByteArray encode_chunk(PackedFloat32Array p_audio_frames,
             const PackedByteArray &p_prefix_bytes = PackedByteArray());
+    void set_gain(float p_gain);
+    float get_gain() const { return gain; }
     Error set_bitrate(int p_bitrate);
     int get_bitrate() const { return bitrate; }
     Error set_complexity(int p_complexity);

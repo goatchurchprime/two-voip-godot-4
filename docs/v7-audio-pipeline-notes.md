@@ -33,8 +33,8 @@ outside this object.
 If variable packet duration is added later, conditioning should operate on a
 fixed small quantum (normally 10 ms) and aggregate conditioned quanta into Opus
 packets. Changing packet duration must not recreate warmed denoiser or AGC
-state. RNNoise and Speex preprocessing constraints need to be considered
-separately from the legal Opus frame durations.
+state. WebRTC's 10 ms processing blocks and legal Opus frame durations are
+independent.
 
 ## Present playback model
 

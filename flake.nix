@@ -50,14 +50,6 @@
         opus-static = pkgs.libopus.overrideAttrs (old: {
           mesonFlags = old.mesonFlags ++ [ "-Ddefault_library=static" ];
         });
-        rnnoise-static = pkgs.rnnoise.overrideAttrs (old: {
-          configureFlags = (old.configureFlags or []) ++ [
-            "--disable-shared"
-            "--enable-static"
-          ];
-          # We only need the library; do not install the demo executable.
-          postInstall = "";
-        });
         commonEnv = {
           # A distributable GDExtension must resolve libc/libstdc++ from the
           # target system, not from this machine's immutable Nix store.
@@ -69,9 +61,6 @@
         packagedDependencyEnv = commonEnv // {
           TWOVOIP_OPUS_INCLUDE_DIR = "${pkgs.libopus.dev}/include/opus";
           TWOVOIP_OPUS_LIBRARY_DIR = "${opus-static}/lib";
-          TWOVOIP_RNNOISE_INCLUDE_DIR = "${rnnoise-static}/include";
-          TWOVOIP_RNNOISE_LIBRARY_DIR = "${rnnoise-static}/lib";
-          TWOVOIP_RNNOISE_LIBRARY = "rnnoise";
         };
       in rec {
         packages.android = packages.default.overrideAttrs (_: {
@@ -79,20 +68,17 @@
           ANDROID_NDK_ROOT = "${androidenv}/share/android-sdk/ndk/28.1.13356709";
           sconsFlags = [
             "platform=android"
-            "webrtc_apm=yes"
-            "rnnoise=false"
             "opus_include_dir=${pkgs.libopus.dev}/include/opus"
             "opus_library_dir=${pkgs.pkgsCross.aarch64-multiplatform.pkgsStatic.libopus}/lib"
           ];
           preBuild = ''
-            scons build_webrtc_apm platform=android arch=arm64 webrtc_apm=yes
+            scons build_webrtc_apm platform=android arch=arm64
           '';
           doCheck = false;
         });
         packages.default = stdenv-old.mkDerivation (packagedDependencyEnv // {
           name = "opus-voip";
           src = inputs.self;
-          sconsFlags = [ "webrtc_apm=yes" ];
           dontUseMesonConfigure = true;
           dontUseNinjaBuild = true;
           prePatch = ''
@@ -119,10 +105,9 @@
           ];
           buildInputs = [
             opus-static
-            rnnoise-static
           ];
           preBuild = ''
-            scons build_webrtc_apm platform=linux arch=x86_64 webrtc_apm=yes
+            scons build_webrtc_apm platform=linux arch=x86_64
           '';
           doCheck = true;
           dontPatchELF = true;
@@ -151,7 +136,7 @@
 
         # Development deliberately builds the pinned submodules. Do not set
         # TWOVOIP_* dependency paths here: SCons defaults them to the local
-        # Opus and RNNoise build directories.
+        # Opus build directory.
         devShells.default = pkgs.mkShell.override { stdenv = stdenv-old; } (commonEnv // {
           packages = [
             nixpkgs-old.binutils

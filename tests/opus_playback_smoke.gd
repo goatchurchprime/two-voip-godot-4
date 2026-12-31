@@ -1,12 +1,12 @@
 extends SceneTree
 
 
-func make_mono(count: int) -> PackedVector2Array:
-	var frames := PackedVector2Array()
+func make_mono(count: int) -> PackedFloat32Array:
+	var frames := PackedFloat32Array()
 	frames.resize(count)
 	for i in range(count):
 		var sample := 0.1 * sin(TAU * 440.0 * i / 48000.0)
-		frames[i] = Vector2(sample, sample)
+		frames[i] = sample
 	return frames
 
 

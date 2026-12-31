@@ -14,20 +14,21 @@ func _initialize() -> void:
 		noise_state = (noise_state * 1103515245 + 12345) & 0x7fffffff
 		source[frame] = (noise_state / float(0x7fffffff) - 0.5) * 0.3
 
-	var conditioner := TwoVoipWebRTCConditioner.new()
+	var conditioner := TwoVoipConditioner.new()
 	assert(is_nan(conditioner.get_echo_return_loss_db()))
 	assert(is_nan(conditioner.get_echo_return_loss_enhancement_db()))
 	conditioner.set_echo_cancel_enabled(true)
-	conditioner.set_denoising_level(TwoVoipWebRTCConditioner.DENOISING_MODERATE)
+	conditioner.set_denoising_level(TwoVoipConditioner.DENOISING_MODERATE)
 	conditioner.set_agc_enabled(true)
-	assert(conditioner.initialize(20, INPUT_RATE, OUTPUT_RATE, 2) == OK)
+	assert(conditioner.initialize(20, INPUT_RATE, OUTPUT_RATE, 1) == OK)
+	assert(conditioner.has_voice_processing())
 	assert(conditioner.get_input_chunk_size() == INPUT_CHUNK)
 	assert(conditioner.get_output_chunk_size() == OUTPUT_CHUNK)
-	conditioner.set_denoising_level(TwoVoipWebRTCConditioner.DENOISING_DISABLED)
+	conditioner.set_denoising_level(TwoVoipConditioner.DENOISING_DISABLED)
 	conditioner.set_agc_enabled(false)
 	conditioner.set_echo_cancel_enabled(false)
 	conditioner.set_echo_cancel_enabled(true)
-	conditioner.set_denoising_level(TwoVoipWebRTCConditioner.DENOISING_MODERATE)
+	conditioner.set_denoising_level(TwoVoipConditioner.DENOISING_MODERATE)
 	conditioner.set_agc_enabled(true)
 	var input_energy := 0.0
 	var output_energy := 0.0
@@ -42,8 +43,8 @@ func _initialize() -> void:
 			var source_frame := chunk * INPUT_CHUNK + frame
 			var playback_sample := source[source_frame]
 			var microphone_sample := source[maxi(0, source_frame - ECHO_DELAY)] * 0.55
-			playback[frame] = Vector2(playback_sample, playback_sample)
-			microphone[frame] = Vector2(microphone_sample, microphone_sample)
+			playback[frame] = Vector2(0.0, playback_sample * 2.0)
+			microphone[frame] = Vector2(microphone_sample * 1.5, microphone_sample * 0.5)
 		var conditioned := conditioner.condition(microphone, playback)
 		assert(conditioned.size() == OUTPUT_CHUNK)
 		if chunk % 25 == 24:
@@ -52,10 +53,10 @@ func _initialize() -> void:
 				conditioner.get_echo_return_loss_db(), conditioner.get_echo_return_loss_enhancement_db()])
 		if chunk >= 150:
 			for frame in microphone:
-				input_energy += frame.length_squared()
+				input_energy += ((frame.x + frame.y) * 0.5) ** 2
 				input_frames += 1
 			for frame in conditioned:
-				output_energy += frame.length_squared()
+				output_energy += frame * frame
 				output_frames += 1
 
 	var energy_ratio := (output_energy / output_frames) / (input_energy / input_frames)
@@ -74,21 +75,11 @@ func _initialize() -> void:
 	assert(conditioner.condition(microphone, short_playback).size() == OUTPUT_CHUNK)
 	conditioner.set_echo_cancel_enabled(false)
 	assert(conditioner.condition(microphone, PackedVector2Array()).size() == OUTPUT_CHUNK)
-	var native_rate_conditioner := TwoVoipWebRTCConditioner.new()
-	assert(native_rate_conditioner.initialize(20, INPUT_RATE, INPUT_RATE, 2) == OK)
-	assert(native_rate_conditioner.condition(microphone, short_playback).size() == INPUT_CHUNK)
-
-	var mono_conditioner := TwoVoipWebRTCConditioner.new()
-	mono_conditioner.set_echo_cancel_enabled(true)
-	assert(mono_conditioner.initialize(20, INPUT_RATE, OUTPUT_RATE, 1) == OK)
-	var mono_render := PackedVector2Array()
-	mono_render.resize(INPUT_CHUNK)
-	for frame in range(INPUT_CHUNK):
-		microphone[frame] = Vector2(source[frame], source[frame] * 0.5)
-		mono_render[frame] = Vector2(source[frame], source[frame])
-	var mono_output := mono_conditioner.condition(microphone, mono_render)
-	assert(mono_output.size() == OUTPUT_CHUNK)
-	for frame in mono_output:
-		assert(frame.x == frame.y)
-	print("WebRTC mono/stereo 44.1 to 48 kHz smoke passed (energy ratio %.4f)" % energy_ratio)
+	var native_rate_conditioner := TwoVoipConditioner.new()
+	assert(native_rate_conditioner.initialize(20, INPUT_RATE, INPUT_RATE, 1) == OK)
+	microphone.fill(Vector2(0.0, 0.2))
+	var mono_output := native_rate_conditioner.condition(microphone, short_playback)
+	assert(mono_output.size() == INPUT_CHUNK)
+	assert(absf(mono_output[-1] - 0.1) < 0.001)
+	print("WebRTC mono 44.1 to 48 kHz smoke passed (energy ratio %.4f)" % energy_ratio)
 	quit(0)

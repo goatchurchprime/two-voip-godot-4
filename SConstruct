@@ -22,10 +22,6 @@ default_output_dir = os.path.join("addons", "twovoip", "libs")
 src_folder = "src"
 
 # If necessary, add patches from the code
-patches_to_apply_rmnoise = [
-    "patches/rmnoise-remove-fileio.patch", # Remove fileio from rmnoise library as we get a Windows link error TODO: Work out how to link against the right MSVCRT library
-]
-
 patches_to_apply_godot = [
     "patches/godot_cpp_exclude_unused_classes.patch", # Removes unused godot-cpp classes from the build process
     "patches/unity_build.patch", # Speeds up the build by merging the source files. It can increase the size of assemblies.
@@ -40,21 +36,15 @@ print("To build the pinned native dependencies, use 'scons build_dependencies'."
 
 # Additional console arguments
 def setup_options(env: SConsEnvironment, arguments):
-    from SCons.Variables import Variables, BoolVariable, EnumVariable, PathVariable
+    from SCons.Variables import Variables, PathVariable
 
     opts = Variables([], arguments)
 
     # It must be here for lib_utils.py
     opts.Add(PathVariable("addon_output_dir", "Path to the output directory", default_output_dir, PathVariable.PathIsDirCreate))
-    opts.Add(BoolVariable("rnnoise", "Enable rnnoise support", True))
-    opts.Add(BoolVariable("webrtc_apm", "Build with WebRTC Audio Processing (required except on Web)", env["platform"] != "web"))
     opts.Add("opus_include_dir", "Opus header directory", os.environ.get("TWOVOIP_OPUS_INCLUDE_DIR", "opus/include"))
     opts.Add("opus_library_dir", "Opus library directory", os.environ.get(
         "TWOVOIP_OPUS_LIBRARY_DIR", lib_utils_external.get_cmake_output_lib_dir(env, "opus")))
-    opts.Add("rnnoise_include_dir", "RNNoise header directory", os.environ.get("TWOVOIP_RNNOISE_INCLUDE_DIR", "rnnoise/include"))
-    opts.Add("rnnoise_library_dir", "RNNoise library directory", os.environ.get(
-        "TWOVOIP_RNNOISE_LIBRARY_DIR", lib_utils_external.get_cmake_output_lib_dir(env, "thirdparty/rnnoise")))
-    opts.Add("rnnoise_library", "RNNoise library name", os.environ.get("TWOVOIP_RNNOISE_LIBRARY", "RnNoise"))
 
     opts.Update(env)
     env.Help(opts.GenerateHelpText(env))
@@ -83,31 +73,19 @@ def setup_defines_and_flags(env: SConsEnvironment, src_out: list):
 
     env.Append(CPPPATH=[env["opus_include_dir"]], LIBS=["opus"], LIBPATH=[env["opus_library_dir"]])
 
-    if env["rnnoise"]:
-        env.Append(CPPPATH=[env["rnnoise_include_dir"]],
-                   LIBS=[env["rnnoise_library"]],
-                   LIBPATH=[env["rnnoise_library_dir"]],
-                   CPPDEFINES=["RNNOISE"])
-
-    if env["platform"] == "web" and env["webrtc_apm"]:
-        raise RuntimeError("Web builds use browser microphone conditioning and require webrtc_apm=no")
-    if env["platform"] != "web" and not env["webrtc_apm"]:
-        raise RuntimeError("Native TwoVoIP builds require webrtc_apm=yes")
-
-    if env["webrtc_apm"]:
+    if env["platform"] != "web":
         apm_build_dir = lib_utils_external.get_meson_build_dir(env, "webrtc-apm")
         apm_library = os.path.join(apm_build_dir, "twovoip-webrtc-apm.lib" if env["platform"] == "windows" else "libtwovoip-webrtc-apm.a")
         absl_include_dir = "webrtc-audio-processing/subprojects/abseil-cpp-20240722.0"
         dependency_targets = {
             "apply_patches",
             "build_opus",
-            "build_rnnoise",
             "build_webrtc_apm",
             "build_dependencies",
         }
         building_dependencies = any(target in dependency_targets for target in COMMAND_LINE_TARGETS)
         if (not os.path.isfile(apm_library) or not os.path.isdir(absl_include_dir)) and not building_dependencies:
-            raise RuntimeError(f"webrtc_apm=yes requires: scons build_webrtc_apm platform={env['platform']} arch={env['arch']}")
+            raise RuntimeError(f"Build WebRTC APM first: scons build_webrtc_apm platform={env['platform']} arch={env['arch']}")
         if not building_dependencies:
             env.Append(
                 CPPDEFINES=["WEBRTC_APM"],
@@ -120,30 +98,20 @@ def setup_defines_and_flags(env: SConsEnvironment, src_out: list):
         env.Append(CCFLAGS=["/GF"])  # Eliminate Duplicate Strings
         env.Append(LINKFLAGS=["/WX:NO"])
 
-    if env["platform"] in ["linux"] and not env["webrtc_apm"]: # , "android"?
-        env.Append(
-            LINKFLAGS=[
-                "-static-libgcc",
-                "-static-libstdc++",
-            ]
-        )
     if env["platform"] == "android":
         env.Append(
             LIBS=[
                 "log",
             ]
         )
-    if env["platform"] == "macos" and env["webrtc_apm"]:
+    if env["platform"] == "macos":
         env.Append(LINKFLAGS=["-framework", "CoreFoundation"])
-    if env["platform"] == "windows" and env["webrtc_apm"]:
+    if env["platform"] == "windows":
         env.Append(LIBS=["winmm"])
     print()
 
 
 def apply_patches(target, source, env: SConsEnvironment):
-    rc = lib_utils_external.apply_git_patches(env, patches_to_apply_rmnoise, "rnnoise")
-    if rc:
-      return rc
     return lib_utils_external.apply_git_patches(env, patches_to_apply_godot, "godot-cpp")
 
 def get_android_toolchain() -> str:
@@ -167,17 +135,6 @@ def build_opus(target, source, env: SConsEnvironment):
         extra_flags += [f"-DCMAKE_TOOLCHAIN_FILE={get_android_toolchain()}"]
 
     return lib_utils_external.cmake_build_project(env, "opus", extra_flags)
-
-def build_rnnoise(target, source, env: SConsEnvironment):
-    extra_flags = []
-    if env["platform"] in ["linux", "web"]:
-        extra_flags += ["-DCMAKE_POSITION_INDEPENDENT_CODE=ON"]
-    if env["platform"] in ["macos", "ios"]:
-        extra_flags += ["-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64", "-DCMAKE_OSX_DEPLOYMENT_TARGET=10.15"]
-    if env["platform"] in ["android"]:
-        extra_flags += [f"-DCMAKE_TOOLCHAIN_FILE={get_android_toolchain()}"]
-
-    return lib_utils_external.cmake_build_project(env, "thirdparty/rnnoise", extra_flags)
 
 def _write_meson_cross_file(path: str, binaries: dict, host: dict, args: list, needs_exe_wrapper: bool = True):
     os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -344,10 +301,7 @@ def set_portable_linux_rpath(target, source, env: SConsEnvironment):
         return 0
     return subprocess.run([patchelf, "--set-rpath", "$ORIGIN", str(target[0])]).returncode
 
-webrtc_apm_argument = ARGUMENTS.pop("webrtc_apm", None)
 env: SConsEnvironment = SConscript("godot-cpp/SConstruct")
-if webrtc_apm_argument is not None:
-    ARGUMENTS["webrtc_apm"] = webrtc_apm_argument
 env = env.Clone()
 
 args = ARGUMENTS
@@ -368,6 +322,5 @@ env.Clean(env.File(library), env.Dir("#build"))
 # Register console commands
 env.Command("apply_patches", [], apply_patches)
 env.Command("build_opus", [], build_opus)
-env.Command("build_rnnoise", [], build_rnnoise)
 env.Command("build_webrtc_apm", [], build_webrtc_apm)
-env.Alias("build_dependencies", ["build_opus", "build_rnnoise", "build_webrtc_apm"])
+env.Alias("build_dependencies", ["build_opus", "build_webrtc_apm"])

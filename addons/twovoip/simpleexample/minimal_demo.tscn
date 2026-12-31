@@ -102,15 +102,6 @@ offset_top = 180.0
 offset_right = 399.0
 offset_bottom = 200.0
 
-[node name="StereoButton" type="CheckButton" parent="InputPlayer" unique_id=2040654504]
-layout_mode = 0
-offset_left = 241.0
-offset_top = 32.0
-offset_right = 352.0
-offset_bottom = 63.0
-disabled = true
-text = "Stereo"
-
 [node name="EchoButton" type="CheckButton" parent="InputPlayer" unique_id=659077290]
 layout_mode = 0
 offset_left = 9.0

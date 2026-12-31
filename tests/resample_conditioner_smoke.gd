@@ -8,6 +8,13 @@ func _initialize() -> void:
 	const OUTPUT_CHUNK := 960
 	var conditioner := TwoVoipConditioner.new()
 	assert(conditioner.initialize(20, INPUT_RATE, OUTPUT_RATE, 2) == OK)
+	assert(not conditioner.has_voice_processing())
+	conditioner.set_echo_cancel_enabled(true)
+	conditioner.set_denoising_level(TwoVoipConditioner.DENOISING_HIGH)
+	conditioner.set_agc_enabled(true)
+	assert(conditioner.get_stream_delay_ms() == -1)
+	assert(is_nan(conditioner.get_echo_return_loss_db()))
+	assert(is_nan(conditioner.get_echo_return_loss_enhancement_db()))
 	assert(conditioner.get_input_chunk_size() == INPUT_CHUNK)
 	assert(conditioner.get_output_chunk_size() == OUTPUT_CHUNK)
 
@@ -17,45 +24,23 @@ func _initialize() -> void:
 	for chunk in range(10):
 		for frame in range(INPUT_CHUNK):
 			var sample := sin(TAU * 440.0 * (chunk * INPUT_CHUNK + frame) / INPUT_RATE)
-			input[frame] = Vector2(sample, -sample)
+			input[frame] = Vector2(sample, sample * 0.9)
 		var output := conditioner.condition(input, PackedVector2Array())
 		assert(output.size() == OUTPUT_CHUNK)
 		for frame in output:
-			assert(absf(frame.x + frame.y) < 0.0001)
-			output_energy += frame.length_squared()
+			output_energy += frame * frame
 	assert(output_energy > 1.0)
 	assert(conditioner.get_peak() > 0.9)
 	assert(conditioner.get_rms() > 0.1)
-	conditioner.set_gain(0.5)
-	conditioner.condition(input, PackedVector2Array())
-	assert(conditioner.get_gain() == 0.5)
-	assert(conditioner.get_peak() > 0.4 and conditioner.get_peak() < 0.6)
 	assert(conditioner.condition(input.slice(1), PackedVector2Array()).is_empty())
 	assert(conditioner.get_peak() == 0.0)
 	assert(conditioner.get_rms() == 0.0)
 
 	var passthrough := TwoVoipConditioner.new()
 	assert(passthrough.initialize(20, INPUT_RATE, INPUT_RATE, 2) == OK)
-	assert(passthrough.condition(input, PackedVector2Array()) == input)
-
-	var mono := TwoVoipConditioner.new()
-	assert(mono.initialize(20, INPUT_RATE, OUTPUT_RATE, 1) == OK)
-	for frame in range(INPUT_CHUNK):
-		var sample := sin(TAU * 440.0 * frame / INPUT_RATE)
-		input[frame] = Vector2(sample, sample * 0.5)
-	var mono_output := mono.condition(input, PackedVector2Array())
-	assert(mono_output.size() == OUTPUT_CHUNK)
-	var mono_energy := 0.0
-	for frame in mono_output:
-		assert(frame.x == frame.y)
-		mono_energy += frame.length_squared()
-	assert(mono_energy > 1.0)
-
-	var mono_passthrough := TwoVoipConditioner.new()
-	assert(mono_passthrough.initialize(20, INPUT_RATE, INPUT_RATE, 1) == OK)
-	mono_output = mono_passthrough.condition(input, PackedVector2Array())
+	var mono_output := passthrough.condition(input, PackedVector2Array())
 	for frame in range(INPUT_CHUNK):
 		var expected := (input[frame].x + input[frame].y) * 0.5
-		assert(mono_output[frame] == Vector2(expected, expected))
-	print("Mono and stereo Speex resampler conditioner smoke passed")
+		assert(is_equal_approx(mono_output[frame], expected))
+	print("Resample-only conditioner smoke passed")
 	quit(0)

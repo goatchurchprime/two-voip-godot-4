@@ -15,8 +15,8 @@ The following libraries are used:
 | Dependency | Version | Features |
 | --- | --- | --- |
 | [libopus](https://github.com/xiph/opus) | v1.5.2 (10 April 2024) | Audio compression |
-| [RNNoise](https://github.com/xiph/rnnoise) | v0.2 + 1 commit (15 April 2024) | Noise suppression |
-| [SpeexDSP](https://github.com/xiph/speexdsp) | 1.2.1 (13 June 2022) | Gain, noise suppression, resampling |
+| [WebRTC Audio Processing](https://gitlab.freedesktop.org/pulseaudio/webrtc-audio-processing) | Pinned submodule | Echo cancellation, noise suppression, automatic gain |
+| [SpeexDSP](https://github.com/xiph/speexdsp) | 1.2.1 (13 June 2022) | Resampling |
 | [godot-mqtt](https://github.com/goatchurch/godot-mqtt) | 1.5 (??) | Low maintenance networking |
 
 ## Fresh clone and precompiled addons
@@ -36,7 +36,7 @@ dotnet tool run godotenv addons install
 
 Open the repository root in Godot 4.6 after the install completes. For native
 TwoVoIP development, run `nix develop`, `scons build_dependencies`, then
-`scons`. This compiles the pinned Opus, RNNoise, and WebRTC submodule sources
+`scons`. This compiles the pinned Opus and WebRTC submodule sources
 before rebuilding the extension in the addon's library directory.
 
 ## Auditioning Opus on a bus
@@ -120,9 +120,9 @@ The sixth parameter `InputOption` is of type [OptionButton](https://docs.godoten
 [AudioServer.get_input_device_list()](https://docs.godotengine.org/en/stable/classes/class_audioserver.html#class-audioserver-method-get-input-device-list).
 Finally there is the `voxshader.gdshader` material you can use to make an activity waveform.
 
-The Opus encoder itself is created by `set_opus_values(opussamplerate, opusframedurationms, channels, opusbitrate, opuscomplexity, opusoptimizeforvoice, denoiser, agc_mode)` where `opussamplerate` is chosen from [48000, 24000, 12000, 8000],
-`opusframedurationms` which must be one of [5, 10, 20, 40, 60], `channels` is 1 for mono and 2 for stereo,
-`opusbitrate` is a range between 500 and 64000, `opuscomplexity` a number between 1 and 10, and `opusoptimizeforvoice` is a boolean value. `denoiser` and `agc_mode` are fixed for that sampler configuration. These are better outlined in the [Opus Definition](https://datatracker.ietf.org/doc/html/rfc6716#section-2.1).
+The Opus encoder itself is created by `set_opus_values(opussamplerate, opusframedurationms, channels, opusbitrate, opuscomplexity, opusoptimizeforvoice, inband_perc, conditioner_backend)` where `opussamplerate` is chosen from [48000, 24000, 16000, 12000, 8000],
+`opusframedurationms` which must be one of [5, 10, 20, 40, 60], `channels` selects native voice processing (1) or resampling only (2). Both encode mono.
+`opusbitrate` is a range between 500 and 64000, `opuscomplexity` a number between 1 and 10, and `opusoptimizeforvoice` is a boolean value. The legacy `conditioner_backend` argument is ignored. These are better outlined in the [Opus Definition](https://datatracker.ietf.org/doc/html/rfc6716#section-2.1).
 
 If the `Vox` option is set, then `TwoVoipMic.set_voxthreshhold(voxthreshhold)` will set the gating threshold
 (this sets the visual parameter in the shader). There is also `hang_time`, the time the microphone will
@@ -200,13 +200,13 @@ to resolve issues only to do with the microphone.
 
 This controls the microphone and sound output device.  The microphone is working when the "Mic Enabled" button is green, and it is recording and transmitting when the "PTT" (Press to Talk) button is pressed.  The "Vox" button will make the PTT voice activated, which means it turns on when sound goes above a certain threshold controlled by the size of the pink area on the blue sound visualizer area.
 
-The "De-Noise" button enables the RNNoise filter.  You can turn it on and off and play back the same clip to hear what difference it makes.
+The radio microphone sends mono voice. On native builds, WebRTC conditions the live microphone audio. Echo cancellation and denoising require matching microphone and speaker mix rates in this demo.
 
 #### LibOpus compression and resampling panel
 
-This section allows you to control all the parameters in that operate the Opus compression library, such as the Frame duration (settings between 2.5ms and 60ms), the Bit rate (bandwidth target), Sample rate, Compression Complexity, if it records stereo and if it is optimized for voice.
+This section controls the Opus frame duration, bitrate, sample rate, complexity, and voice optimization.
 
-Each time you change one of these values, or toggle the De-Noise setting, the original sound recording from the microphone is reprocessed.  This lets you experience how the quality of the sound and band-width changes for the different settings.
+Changing the Opus settings re-encodes the stored, conditioned microphone audio at its recorded sample rate. The sample-rate selector applies to the next recording. This lets you compare the sound and bandwidth at different codec settings.
 
 #### Recording playback panel
 
@@ -241,7 +241,7 @@ The "T" button for each user replaces the incoming audio data after it is unpack
 ## Using the voiphelper
 
 You are recommended to use the `voiphelper` module rather than implement your VoIP system from the
-core `opus` and `rnnoise` components because it has the necessary features of Vox gating (Voice activation), 
+codec and conditioner components because it includes voice activation,
 jitter buffers, packet re-ordering (in case of unreliable transmition) and dynamic lag management.
 
 The speech is sent as naked binary or base64 Opus packets with a two-byte
@@ -291,10 +291,10 @@ then accepts exactly one complete output-rate chunk. For a 20 ms Opus frame at
 
 ```gdscript
 var conditioner := TwoVoipConditioner.new()
-assert(conditioner.initialize(20, AudioServer.get_input_mix_rate(), 48000, 2) == OK)
+assert(conditioner.initialize(20, AudioServer.get_input_mix_rate(), 48000, 1) == OK)
 
 var encoder := TwoVoipOpusEncoder.new()
-assert(encoder.initialize(48000, 2, conditioner.get_output_chunk_size()) == OK)
+assert(encoder.initialize(48000, 1, conditioner.get_output_chunk_size()) == OK)
 assert(encoder.set_bitrate(12000) == OK)
 assert(encoder.set_complexity(5) == OK)
 assert(encoder.set_signal_type(TwoVoipOpusEncoder.SIGNAL_VOICE) == OK)
@@ -308,9 +308,9 @@ var packet := encoder.encode_chunk(conditioned_frames)
 ```
 
 The conditioner owns the input/output sample-rate boundary and reports both
-chunk sizes. It also owns manual gain and the peak/RMS measurements used for
-VOX. The Opus encoder owns only libopus and its encoder settings. It has no PCM,
-rewind or lead-frame buffer.
+chunk sizes. It returns a mono `PackedFloat32Array` and measures peak and RMS
+for VOX before manual gain. The encoder accepts one channel and applies
+manual gain at encode time, leaving the original samples unchanged.
 
 `TwoVoipMic` runs its conditioner continuously and keeps any conditioned chunks
 needed for lead frames in its own history. This keeps episode policy outside

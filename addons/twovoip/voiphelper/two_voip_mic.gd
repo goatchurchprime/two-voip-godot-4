@@ -34,7 +34,7 @@ var talking_first_frame_time_usec: int = 0
 const INPUT_TIMESTAMP_HISTORY_SECONDS := 1.0
 # Experimental local history for measuring microphone interruptions.
 var input_chunk_first_frame_times_usec := PackedInt64Array()
-var conditioned_chunk_history: Array[PackedVector2Array] = []
+var conditioned_chunk_history: Array[PackedFloat32Array] = []
 var input_chunk_number := -1
 
 var frametimesecs = 0.02
@@ -43,10 +43,10 @@ var input_mix_rate = 44100
 var audio_chunk_size = 882
 var opussamplerate = 48000
 var opus_chunk_size = 960
-var opuschannels = 2
-var denoiser_mode = TwoVoipWebRTCConditioner.DENOISING_DISABLED
+var opuschannels = 1
+var _conditioner_channels = 1
+var denoiser_mode = TwoVoipConditioner.DENOISING_DISABLED
 var agc_enabled = false
-var conditioner_backend = -1
 var echo_cancel_enabled = false
 
 @export var check_unpack_hash_codes : bool = false
@@ -86,6 +86,7 @@ func consume_application_resume() -> bool:
 	return true
 
 var echoframedelay = 0
+@warning_ignore("unused_parameter")
 func set_opus_values(p_opussamplerate, p_opusframedurationms, p_channels, p_opusbitrate, p_opuscomplexity, p_opusoptimizeforvoice, p_inband_perc, p_conditioner_backend):
 	var requested_echo_cancel := echobutton != null and echobutton.button_pressed
 	denoiser_mode = get_requested_denoising_level()
@@ -93,27 +94,23 @@ func set_opus_values(p_opussamplerate, p_opusframedurationms, p_channels, p_opus
 	input_mix_rate = AudioServer.get_input_mix_rate()
 	var bitrate_changed = opusencoder != null and opusencoder.get_bitrate() != p_opusbitrate
 	var p_opus_chunk_size = int(p_opussamplerate*p_opusframedurationms/1000.0)
-	var samplerates_changed = (opussamplerate != p_opussamplerate) or (opus_chunk_size != p_opus_chunk_size) or (opuschannels != p_channels)
+	var samplerates_changed = (opussamplerate != p_opussamplerate) or (opus_chunk_size != p_opus_chunk_size) or (_conditioner_channels != p_channels)
 	opussamplerate = p_opussamplerate
 	opus_chunk_size = p_opus_chunk_size
 	opusframedurationms = p_opusframedurationms
-	opuschannels = p_channels
-	if conditioner == null or conditioner_backend != p_conditioner_backend or samplerates_changed:
-		conditioner_backend = p_conditioner_backend
-		if conditioner_backend == ConditionerBackend.WEBRTC:
-			conditioner = TwoVoipWebRTCConditioner.new()
-			var conditioner_error = conditioner.initialize(p_opusframedurationms, input_mix_rate, p_opussamplerate, p_channels)
-			if conditioner_error == ERR_UNAVAILABLE:
-				conditioner_backend = ConditionerBackend.RESAMPLE
-		if conditioner_backend == ConditionerBackend.RESAMPLE:
-			conditioner = TwoVoipConditioner.new()
-			conditioner.initialize(p_opusframedurationms, input_mix_rate, p_opussamplerate, p_channels)
+	_conditioner_channels = p_channels
+	if conditioner == null or samplerates_changed:
+		conditioner = TwoVoipConditioner.new()
+		var conditioner_error = conditioner.initialize(p_opusframedurationms, input_mix_rate, p_opussamplerate, p_channels)
+		if conditioner_error != OK:
+			push_error("Could not initialize conditioning: %s" % error_string(conditioner_error))
+			conditioner = null
+			return false
 
-	if conditioner is TwoVoipWebRTCConditioner:
-		conditioner.set_echo_cancel_enabled(requested_echo_cancel)
-		conditioner.set_denoising_level(denoiser_mode)
-		conditioner.set_agc_enabled(agc_enabled)
-	echo_cancel_enabled = requested_echo_cancel and conditioner is TwoVoipWebRTCConditioner
+	conditioner.set_echo_cancel_enabled(requested_echo_cancel)
+	conditioner.set_denoising_level(denoiser_mode)
+	conditioner.set_agc_enabled(agc_enabled)
+	echo_cancel_enabled = requested_echo_cancel and conditioner.has_voice_processing()
 	
 	if opusencoder == null or samplerates_changed:
 		opusencoder = TwoVoipOpusEncoder.new()
@@ -140,11 +137,9 @@ func set_opus_values(p_opussamplerate, p_opusframedurationms, p_channels, p_opus
 	audio_chunk_size = conditioner.get_input_chunk_size()
 	frametimesecs = p_opusframedurationms/1000.0
 	if audiosampleframematerial:
-		var audiosampleframedata = PackedVector2Array()
+		var audiosampleframedata = PackedFloat32Array()
 		audiosampleframedata.resize(opus_chunk_size)
-		for j in range(opus_chunk_size):
-			audiosampleframedata.set(j, Vector2(-0.5,0.9) if (j%10)<5 else Vector2(0.6,0.1))
-		audiosampleframetextureimage = Image.create_from_data(opus_chunk_size, 1, false, Image.FORMAT_RGF, audiosampleframedata.to_byte_array())
+		audiosampleframetextureimage = Image.create_from_data(opus_chunk_size, 1, false, Image.FORMAT_RF, audiosampleframedata.to_byte_array())
 		audiosampleframetexture = ImageTexture.create_from_image(audiosampleframetextureimage)
 		audiosampleframematerial.set_shader_parameter("chunktexture", audiosampleframetexture)
 	return true
@@ -233,8 +228,8 @@ func ensure_master_capture():
 	mastercapture = AudioServer.get_bus_effect(0, effect_count - 1)
 
 func _on_echo_toggled(toggled_on: bool):
-	echo_cancel_enabled = toggled_on and conditioner is TwoVoipWebRTCConditioner
-	if conditioner is TwoVoipWebRTCConditioner:
+	echo_cancel_enabled = toggled_on and conditioner != null and conditioner.has_voice_processing()
+	if conditioner:
 		conditioner.set_echo_cancel_enabled(toggled_on)
 	if echo_cancel_enabled:
 		ensure_master_capture()
@@ -242,11 +237,11 @@ func _on_echo_toggled(toggled_on: bool):
 
 func _set_denoising_level(level: int):
 	denoiser_mode = level
-	if conditioner is TwoVoipWebRTCConditioner:
+	if conditioner:
 		conditioner.set_denoising_level(level)
 
 func _on_denoise_toggled(toggled_on: bool):
-	_set_denoising_level(TwoVoipWebRTCConditioner.DENOISING_MODERATE if toggled_on else TwoVoipWebRTCConditioner.DENOISING_DISABLED)
+	_set_denoising_level(TwoVoipConditioner.DENOISING_MODERATE if toggled_on else TwoVoipConditioner.DENOISING_DISABLED)
 
 func _on_denoise_item_selected(index: int):
 	_set_denoising_level(index)
@@ -255,12 +250,12 @@ func get_requested_denoising_level() -> int:
 	if denoisebutton is OptionButton:
 		return denoisebutton.selected
 	if denoisebutton != null and denoisebutton.button_pressed:
-		return TwoVoipWebRTCConditioner.DENOISING_MODERATE
-	return TwoVoipWebRTCConditioner.DENOISING_DISABLED
+		return TwoVoipConditioner.DENOISING_MODERATE
+	return TwoVoipConditioner.DENOISING_DISABLED
 
 func _on_agc_toggled(toggled_on: bool):
 	agc_enabled = toggled_on
-	if conditioner is TwoVoipWebRTCConditioner:
+	if conditioner:
 		conditioner.set_agc_enabled(toggled_on)
 
 func init_voip_mic(p_encode_base64: bool,
@@ -415,10 +410,10 @@ func set_vox_threshhold(p_vox_threshhold):
 		audiosampleframematerial.set_shader_parameter("voxthreshhold", vox_threshhold)
 
 func set_gain(gain):
-	conditioner.set_gain(gain)
+	opusencoder.set_gain(gain)
 
 func get_gain():
-	return conditioner.get_gain()
+	return opusencoder.get_gain()
 
 func processvox(chunkmax, speechnoiseprobability, resampled_chunk):
 	if audiosampleframematerial:
@@ -446,7 +441,7 @@ func processvox(chunkmax, speechnoiseprobability, resampled_chunk):
 		if pttbutton.button_pressed:
 			audiosampleframematerial.set_shader_parameter("chunktexenabled", true)
 			assert (len(resampled_chunk) == opus_chunk_size)
-			audiosampleframetextureimage.set_data(opus_chunk_size, 1, false, Image.FORMAT_RGF, resampled_chunk.to_byte_array())
+			audiosampleframetextureimage.set_data(opus_chunk_size, 1, false, Image.FORMAT_RF, resampled_chunk.to_byte_array())
 			audiosampleframetexture.update(audiosampleframetextureimage)
 		else:
 			audiosampleframematerial.set_shader_parameter("chunktexenabled", false)
@@ -456,22 +451,22 @@ func get_input_chunk_first_frame_time_usec(chunks_back: int) -> int:
 		return 0
 	return input_chunk_first_frame_times_usec[(input_chunk_number - chunks_back) % input_chunk_first_frame_times_usec.size()]
 
-func get_conditioned_chunk(chunks_back: int) -> PackedVector2Array:
+func get_conditioned_chunk(chunks_back: int) -> PackedFloat32Array:
 	if chunks_back < 0 or chunks_back > min(input_chunk_number, conditioned_chunk_history.size() - 1):
-		return PackedVector2Array()
+		return PackedFloat32Array()
 	return conditioned_chunk_history[(input_chunk_number - chunks_back) % conditioned_chunk_history.size()]
 
-func store_conditioned_chunk(chunk: PackedVector2Array, first_frame_time_usec: int) -> void:
+func store_conditioned_chunk(chunk: PackedFloat32Array, first_frame_time_usec: int) -> void:
 	input_chunk_number += 1
 	var history_index := input_chunk_number % conditioned_chunk_history.size()
 	conditioned_chunk_history[history_index] = chunk
 	input_chunk_first_frame_times_usec[history_index] = first_frame_time_usec
 
-func chunk_sum_squares(chunk: PackedVector2Array) -> float:
+func chunk_sum_squares(chunk: PackedFloat32Array) -> float:
 	var sum_squares := 0.0
 	for frame in chunk:
-		sum_squares += frame.length_squared()
-	return sum_squares / opuschannels
+		sum_squares += frame * frame
+	return sum_squares
 
 func plan_audio_input_gap(frameCusec: int) -> Dictionary:
 	if not currentlytalking:
@@ -516,7 +511,7 @@ func apply_audio_input_gap(gap_plan: Dictionary):
 			gap_plan.gap_usec / 1000.0, missing_frame_count,
 			gap_plan.discard_input_frames])
 	var stored_silent_chunks = min(missing_frame_count, conditioned_chunk_history.size())
-	var silent_chunk := PackedVector2Array()
+	var silent_chunk := PackedFloat32Array()
 	silent_chunk.resize(opus_chunk_size)
 	for chunk in range(stored_silent_chunks):
 		store_conditioned_chunk(silent_chunk, next_frame_time_usec \
@@ -549,7 +544,7 @@ func processopuschunk(chunks_back):
 			var hashrequest = TwoVoipPacket.make_hash_request(opusstreamcount, (opusframecount - chunks_per_hash)*opus_chunk_size, chunks_per_hash*opus_chunk_size)
 			transmit_audio_packet.emit(TwoVoipPacket.encode_control_packet(hashrequest))
 	else:
-		sentsumsquares += chunk_sum_squares(conditioned_chunk)
+		sentsumsquares += chunk_sum_squares(conditioned_chunk) * get_gain() ** 2
 
 func receive_audio_hash_response(receiver_name: String, response: Array):
 	#var stream_count = int(response[TwoVoipPacket.HashResponseField.OPUS_STREAM_COUNT])
@@ -610,7 +605,6 @@ func _process(_delta):
 			break
 		predicted_first_frame_time += roundi(required_input_frames/input_mix_rate*1000000.0)
 
-		audio_chunk = raw_audio_chunk
 		captured_audio_chunk = PackedVector2Array()
 		if echo_cancel_enabled and mastercapture:
 			captured_audio_chunk = mastercapture.get_buffer(min(mastercapture.get_frames_available(), required_input_frames))

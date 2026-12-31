@@ -5,7 +5,7 @@
 	<methods>
 		<method name="encode_chunk">
 			<return type="PackedByteArray" />
-			<param index="0" name="audio_frames" type="PackedVector2Array" />
+			<param index="0" name="audio_frames" type="PackedFloat32Array" />
 			<param index="1" name="prefix_bytes" type="PackedByteArray" default="PackedByteArray()" />
 			<description>Encodes exactly one configured chunk and prepends optional transport bytes. Returns an empty array on failure.</description>
 		</method>
@@ -14,8 +14,14 @@
 			<param index="0" name="sample_rate" type="int" />
 			<param index="1" name="channels" type="int" />
 			<param index="2" name="frame_size" type="int" />
-			<description>Creates the Opus encoder. The sample rate and frame size must be supported by Opus.</description>
+			<description>Creates a mono Opus encoder. Set [param channels] to 1. The sample rate and frame size must be supported by Opus.</description>
 		</method>
+		<method name="set_gain">
+			<return type="void" />
+			<param index="0" name="gain" type="float" />
+			<description>Applies a nonnegative linear gain while encoding. The source samples are unchanged.</description>
+		</method>
+		<method name="get_gain"><return type="float" /><description>Returns the manual gain, initially 1.0.</description></method>
 		<method name="reset"><return type="void" /><description>Resets libopus state before an unrelated stream.</description></method>
 		<method name="set_bitrate"><return type="Error" /><param index="0" name="bitrate" type="int" /></method>
 		<method name="set_complexity"><return type="Error" /><param index="0" name="complexity" type="int" /></method>

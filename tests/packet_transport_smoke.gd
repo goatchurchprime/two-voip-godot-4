@@ -18,12 +18,12 @@ func _initialize() -> void:
 	call_deferred("run_tests")
 
 
-func make_mono(phase: float, frame_size: int = 960) -> PackedVector2Array:
-	var frames := PackedVector2Array()
+func make_mono(phase: float, frame_size: int = 960) -> PackedFloat32Array:
+	var frames := PackedFloat32Array()
 	frames.resize(frame_size)
 	for i in range(frame_size):
 		var sample := 0.1 * sin(phase + TAU * 440.0 * i / 48000.0)
-		frames[i] = Vector2(sample, sample)
+		frames[i] = sample
 	return frames
 
 
@@ -945,7 +945,7 @@ func run_input_gap_beyond_hang_ends_episode() -> void:
 	var footer := TwoVoipPacket.decode_control_packet(emitted_packets[0])
 	assert(footer[TwoVoipPacket.FooterField.TYPE] == TwoVoipPacket.TYPE_END)
 	assert(int(footer[TwoVoipPacket.FooterField.OPUS_FRAME_COUNT]) == 30)
-	mic.processvox(1.0, 0.0, PackedVector2Array())
+	mic.processvox(1.0, 0.0, PackedFloat32Array())
 	assert(mic.pttbutton.button_pressed)
 	mic.voxbutton.free()
 	mic.pttbutton.free()

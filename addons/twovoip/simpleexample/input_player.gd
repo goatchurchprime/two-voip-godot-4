@@ -14,19 +14,10 @@ func _ready():
 
 	# Set up the opus compression library
 	var conditioner_backend = 1
-	if speech_mode:
-		$StereoButton.button_pressed = false
-		$AGCButton.button_pressed = true
-		$DenoiseButton.button_pressed = true
-		$TwoVoipMic.set_opus_values(48000, 20, 1, 12000, 5, true, -1, conditioner_backend)
+	$AGCButton.button_pressed = speech_mode
+	$DenoiseButton.button_pressed = speech_mode
+	$TwoVoipMic.set_opus_values(48000, 20, 1 if speech_mode else 2, 12000, 5, true, -1, conditioner_backend)
 
-	else:
-		$StereoButton.button_pressed = true
-		$AGCButton.button_pressed = false
-		$DenoiseButton.button_pressed = false
-		$TwoVoipMic.set_opus_values(48000, 20, 2, 12000, 5, true, -1, conditioner_backend)
-
-	# Set the threshold for voice activation
 	$TwoVoipMic.set_vox_threshhold(0.02)
 
 func _on_feedback_display_gui_input(event):

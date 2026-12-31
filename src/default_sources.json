@@ -2,7 +2,6 @@
   "two_voip_opus_encoder.cpp",
   "opus_codec_effect.cpp",
   "conditioner_object.cpp",
-  "webrtc_conditioner_object.cpp",
   "audio_stream_opus.cpp",
   "register_types.cpp",
   "gen/doc_data.gen.cpp",

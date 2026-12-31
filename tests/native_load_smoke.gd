@@ -10,8 +10,8 @@ func _initialize() -> void:
 		push_error("TwoVoIP native smoke test: removed TwoVoipEchoCanceler is still registered")
 		quit(1)
 		return
-	if not ClassDB.class_exists("TwoVoipConditioner") or not ClassDB.class_exists("TwoVoipWebRTCConditioner"):
-		push_error("TwoVoIP native smoke test: conditioner classes are not registered")
+	if not ClassDB.class_exists("TwoVoipConditioner") or ClassDB.class_exists("TwoVoipWebRTCConditioner"):
+		push_error("TwoVoIP native smoke test: expected the unified conditioner class")
 		quit(1)
 		return
 	if not ClassDB.class_exists("TwoVoipOpusEncoder"):

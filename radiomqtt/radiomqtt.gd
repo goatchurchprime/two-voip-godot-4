@@ -1,5 +1,6 @@
 extends Control
 
+const MIC_CHANNELS := 1
 
 @onready var speechbusidx = AudioServer.get_bus_index("SpeechBus")
 @onready var SelfMember = $ScrollMembers/Members/Self
@@ -12,9 +13,8 @@ var audio_packets_base64 : bool = false
 
 var recordedsamples = [ ]
 var conditionedsamples = [ ]
-var conditionedsamples_mixrate = 1
+var conditionedsamples_mixrate := 0
 var recordedopuspackets = [ ]
-var recordedresampledpackets = null
 const maxrecordedsamples = 10*50
 var recordedopuspacketsMemSize = 0
 var recordedchunkmax = 0.0
@@ -34,7 +34,7 @@ func _ready():
 	print("AudioServer.get_mix_rate()=", AudioServer.get_mix_rate())
 	print("ProjectSettings.get_setting_with_override(\"audio/driver/mix_rate\")=", ProjectSettings.get_setting_with_override("audio/driver/mix_rate"))
 
-	for h in [ $VBoxFrameLength/HBoxOpusFrame/FrameDuration, $VBoxFrameLength/HBoxOpusFrame/SampleRate, $VBoxConditioning/HBoxConditioner/OptionChannels, $VBoxConditioning/HBoxConditioner/ConditionerOption ]:
+	for h in [$VBoxFrameLength/HBoxOpusFrame/FrameDuration, $VBoxFrameLength/HBoxOpusFrame/SampleRate]:
 		h.connect("item_selected", func (_item_selected): updatesamplerates())
 	for h in [ $VBoxFrameLength/HBoxOpusExtra/ComplexitySpinBox, $VBoxFrameLength/HBoxOpusExtra/FecSpinBox, $VBoxFrameLength/HBoxOpusExtra/BitRate, $HBoxBigButtons/VBoxVox/Leadtime, $HBoxBigButtons/VBoxVox/Hangtime ]:
 		h.connect("value_changed", func (_value): updatesamplerates())
@@ -56,8 +56,6 @@ func _ready():
 
 	if $VBoxFrameLength/HBoxOpusFrame/FrameDuration.selected == -1:
 		$VBoxFrameLength/HBoxOpusFrame/FrameDuration.select(1)
-	if $VBoxConditioning/HBoxConditioner/OptionChannels.selected == -1:
-		$VBoxConditioning/HBoxConditioner/OptionChannels.select(1)
 	if $VBoxFrameLength/HBoxOpusFrame/SampleRate.selected == -1:
 		$VBoxFrameLength/HBoxOpusFrame/SampleRate.select(4)
 
@@ -102,9 +100,8 @@ func _on_optionoutputdevice(index: int) -> void:
 func rechunkrecordedchunks(orgsamples, newsamplesize):
 	assert (newsamplesize > 0)
 	var res = [ ]
-	var currentsample = PackedVector2Array()
-	while len(orgsamples) != 0:
-		var s = orgsamples.pop_front()
+	var currentsample = PackedFloat32Array()
+	for s in orgsamples:
 		if len(currentsample) + len(s) >= newsamplesize:
 			res.append(currentsample + s.slice(0, newsamplesize - len(currentsample)))
 			currentsample = s.slice(newsamplesize - len(currentsample))
@@ -121,36 +118,45 @@ func updatesamplerates():
 	$TwoVoipMic.processtalkstreamends(false)
 	audio_packets_base64 = $HBoxMosquitto/base64.button_pressed
 	$TwoVoipMic.set_encode_base64(audio_packets_base64)
-	$VBoxConditioning/HBoxConditioner/MicSampleRate.value = AudioServer.get_input_mix_rate()
-	var conditioner_backend = $VBoxConditioning/HBoxConditioner/ConditionerOption.selected
+	var mic_rate := int(AudioServer.get_input_mix_rate())
+	$VBoxConditioning/HBoxConditioner/MicSampleRate.value = mic_rate
+	var echo = $VBoxConditioning/HBoxAudioFrame/EchocancelEnabled
+	var denoise = $VBoxConditioning/HBoxAudioFrame/WebRTCdenoiser
+	var agc = $VBoxConditioning/HBoxAudioFrame/AGCEnabled
+	var rates_match := mic_rate == int(AudioServer.get_mix_rate())
+	if not rates_match:
+		echo.set_pressed_no_signal(false)
+		denoise.select(TwoVoipConditioner.DENOISING_DISABLED)
 	var frametimems = float($VBoxFrameLength/HBoxOpusFrame/FrameDuration.text)
 	var opussamplerate = int($VBoxFrameLength/HBoxOpusFrame/SampleRate.text)*1000
-	var channels = int($VBoxConditioning/HBoxConditioner/OptionChannels.text)
 
-	$TwoVoipMic.set_opus_values(opussamplerate, frametimems, channels,
+	$TwoVoipMic.set_opus_values(opussamplerate, frametimems, MIC_CHANNELS,
 			int($VBoxFrameLength/HBoxOpusExtra/BitRate.value), 
 			int($VBoxFrameLength/HBoxOpusExtra/ComplexitySpinBox.value),
 			$VBoxFrameLength/HBoxOpusExtra/OptimizeForVoice.button_pressed,
 			int($VBoxFrameLength/HBoxOpusExtra/FecSpinBox.value),
-			conditioner_backend)
+			$TwoVoipMic.ConditionerBackend.WEBRTC)
 	$TwoVoipMic.set_gain($VBoxConditioning/HBoxEchoCancel/GainManualSpinBox.value)
-	$VBoxConditioning/HBoxAudioFrame/EchocancelEnabled.disabled = not (conditioner_backend == $TwoVoipMic.ConditionerBackend.WEBRTC)
+	var has_webrtc = $TwoVoipMic.conditioner != null and $TwoVoipMic.conditioner.has_voice_processing()
+	echo.disabled = not has_webrtc or not rates_match
+	denoise.disabled = echo.disabled
+	agc.disabled = not has_webrtc
 
 	$TwoVoipMic.lead_time = $HBoxBigButtons/VBoxVox/Leadtime.value
 	$TwoVoipMic.hang_time = $HBoxBigButtons/VBoxVox/Hangtime.value
+	$VBoxFrameLength/HBoxOpusFrame/LabResampleFrameLength.text = "%d frames" % $TwoVoipMic.opus_chunk_size
 	reprocessoriginalchunks()
 
 func reprocessoriginalchunks():
-	var opussamplerate = int($VBoxFrameLength/HBoxOpusFrame/SampleRate.text)*1000
-	var opuschannels = int($VBoxConditioning/HBoxConditioner/OptionChannels.text)
-
-	var conditioner_forreprocessing := TwoVoipConditioner.new()
-	conditioner_forreprocessing.initialize($TwoVoipMic.opusframedurationms, conditionedsamples_mixrate, opussamplerate, opuschannels)
-
+	if conditionedsamples.is_empty():
+		return
+	var frametimems: float = $TwoVoipMic.opusframedurationms
+	var frames_per_packet := int(conditionedsamples_mixrate * frametimems / 1000.0)
 	var opusencoder_forreprocessing := TwoVoipOpusEncoder.new()
-	opusencoder_forreprocessing.initialize(opussamplerate, opuschannels, $TwoVoipMic.opus_chunk_size)
-	#opusencoder_forreprocessing.set_gain($VBoxFrameLength/HBoxOpusFrame/GainManualSpinBox.value )
+	if opusencoder_forreprocessing.initialize(conditionedsamples_mixrate, MIC_CHANNELS, frames_per_packet) != OK:
+		return
 
+	opusencoder_forreprocessing.set_gain($TwoVoipMic.get_gain())
 	opusencoder_forreprocessing.set_bitrate(int($VBoxFrameLength/HBoxOpusExtra/BitRate.value))
 	opusencoder_forreprocessing.set_complexity(int($VBoxFrameLength/HBoxOpusExtra/ComplexitySpinBox.value))
 	opusencoder_forreprocessing.set_inband_perc(int($VBoxFrameLength/HBoxOpusExtra/FecSpinBox.value))
@@ -162,41 +168,28 @@ func reprocessoriginalchunks():
 		recorded_stream_count = int(recordedheader[TwoVoipPacket.HeaderField.OPUS_STREAM_COUNT])
 		recorded_first_frame_time_usec = int(recordedheader[TwoVoipPacket.HeaderField.NEXT_FRAME_TIME_USEC])
 	recordedheader = TwoVoipPacket.make_header(
-			TwoVoipPacket.TYPE_START, $TwoVoipMic.opus_chunk_size,
-			opussamplerate, opuschannels, resampledchunkprefix.size(),
+			TwoVoipPacket.TYPE_START, frames_per_packet,
+			conditionedsamples_mixrate, MIC_CHANNELS, resampledchunkprefix.size(),
 			recorded_stream_count, 0, recorded_first_frame_time_usec,
 			opusencoder_forreprocessing.get_bitrate(), audio_packets_base64)
 	if not TwoVoipPacket.footer_is_valid(recordedfooter):
 		recordedfooter = TwoVoipPacket.make_footer(int(recordedheader[TwoVoipPacket.HeaderField.OPUS_STREAM_COUNT]), 0, 0.0, 0.0)
 
-	var frametimems = float($VBoxFrameLength/HBoxOpusFrame/FrameDuration.text)
-	var audioresamplerate = int($VBoxFrameLength/HBoxOpusFrame/SampleRate.text)*1000
-	var audioresamplesize = int(audioresamplerate*frametimems/1000.0)
-	$VBoxFrameLength/HBoxOpusFrame/LabResampleFrameLength.text = "%d frames" % audioresamplesize
-
-	if len(conditionedsamples) != 0 and len(conditionedsamples[0]) != conditioner_forreprocessing.get_input_chunk_size():
-		conditionedsamples = rechunkrecordedchunks(conditionedsamples, conditioner_forreprocessing.get_input_chunk_size())
+	var chunks = conditionedsamples
+	if chunks[0].size() != frames_per_packet:
+		chunks = rechunkrecordedchunks(conditionedsamples, frames_per_packet)
 	recordedopuspacketsMemSize = 0
-	recordedchunkmax = 0.0
-	recordedopuspackets = null
-	recordedresampledpackets = null
-
 	recordedopuspackets = [ ]
-	#opusencoder_forreprocessing.resetencoder(true)
-	var resampledopusframecount = 0
-	for i in range(len(conditionedsamples)):
-		var s = conditionedsamples[i]
-		s = conditioner_forreprocessing.condition(s, PackedVector2Array())
-		TwoVoipPacket.set_sequence_chunk_prefix(resampledchunkprefix, resampledopusframecount, int(recordedheader[TwoVoipPacket.HeaderField.OPUS_STREAM_COUNT]))
+	for s in chunks:
+		TwoVoipPacket.set_sequence_chunk_prefix(resampledchunkprefix, recordedopuspackets.size(), recorded_stream_count)
 		var opuspacket : PackedByteArray = opusencoder_forreprocessing.encode_chunk(s, resampledchunkprefix)
 		opuspacket = TwoVoipPacket.encode_audio_packet(opuspacket, audio_packets_base64)
 		recordedopuspackets.append(opuspacket)
-		resampledopusframecount += 1
 		recordedopuspacketsMemSize += opuspacket.size() 
-	recordedfooter[TwoVoipPacket.FooterField.OPUS_FRAME_COUNT] = resampledopusframecount
+	recordedfooter[TwoVoipPacket.FooterField.OPUS_FRAME_COUNT] = recordedopuspackets.size()
 	$VBoxPlayback/HBoxPlaycount/GridContainer/FrameCount.text = str(len(recordedopuspackets))
 	$VBoxPlayback/HBoxPlaycount/GridContainer/Totalbytes.text = str(recordedopuspacketsMemSize)
-	var tm = len(conditionedsamples)*frametimems*0.001
+	var tm = recordedopuspackets.size()*frametimems*0.001
 	$VBoxPlayback/HBoxPlaycount/GridContainer/TimeSecs.text = str(tm)
 	$VBoxPlayback/HBoxPlaycount/GridContainer/Bytespersec.text = str(int(recordedopuspacketsMemSize/tm if tm else 0))
 	$VBoxPlayback/HBoxStream/ChunkMax.text = str(recordedchunkmax)
@@ -237,7 +230,6 @@ func intercept_transmit_audio_control_packet(control_packet: Array):
 		conditionedsamples = [ ]
 		conditionedsamples_mixrate = $TwoVoipMic.opussamplerate
 		recordedopuspackets = [ ]
-		recordedresampledpackets = [ ]
 
 		$VBoxPlayback/HBoxPlaycount/GridContainer/FrameCount.text = str(0)
 		$VBoxPlayback/HBoxPlaycount/GridContainer/TimeSecs.text = str(0)
