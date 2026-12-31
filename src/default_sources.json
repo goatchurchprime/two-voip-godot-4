@@ -5,6 +5,5 @@
   "audio_stream_opus.cpp",
   "register_types.cpp",
   "gen/doc_data.gen.cpp",
-  "../speexdsp/libspeexdsp/resample.c",
-  "utils.cpp"
+  "../speexdsp/libspeexdsp/resample.c"
 ]

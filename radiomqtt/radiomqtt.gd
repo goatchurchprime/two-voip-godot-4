@@ -42,7 +42,7 @@ func _ready():
 		h.connect("toggled", func (_toggled_on): updatesamplerates())
 
 	audio_packets_base64 = $HBoxMosquitto/base64.button_pressed
-	$TwoVoipMic.init_voip_mic(audio_packets_base64, $HBoxMicTalk/MicWorking, $HBoxInputDevice/OptionInputDevice, $HBoxBigButtons/VBoxPTT/PTT, $HBoxBigButtons/VBoxVox/Vox, $VBoxConditioning/HBoxAudioFrame/EchocancelEnabled, $VBoxConditioning/HBoxAudioFrame/WebRTCdenoiser, $VBoxConditioning/HBoxAudioFrame/AGCEnabled, $HBoxMicTalk/VoxThreshold.material)
+	$TwoVoipMic.init_voip_mic(audio_packets_base64, $HBoxMicTalk/MicWorking, $HBoxInputDevice/OptionInputDevice, $HBoxBigButtons/VBoxPTT/PTT, $HBoxBigButtons/VBoxVox/Vox, $VBoxConditioning/HBoxConditioner/EchocancelEnabled, $VBoxConditioning/HBoxConditioner/WebRTCdenoiser, $VBoxConditioning/HBoxConditioner/AGCEnabled, $HBoxMicTalk/VoxThreshold.material)
 	$TwoVoipMic.set_vox_threshhold(0.017)
 
 	for d in AudioServer.get_output_device_list():
@@ -112,17 +112,15 @@ func rechunkrecordedchunks(orgsamples, newsamplesize):
 			currentsample = currentsample.slice(newsamplesize)
 	return res
 
-var previous_ptt := false
-
 func updatesamplerates():
 	$TwoVoipMic.processtalkstreamends(false)
 	audio_packets_base64 = $HBoxMosquitto/base64.button_pressed
 	$TwoVoipMic.set_encode_base64(audio_packets_base64)
 	var mic_rate := int(AudioServer.get_input_mix_rate())
-	$VBoxConditioning/HBoxConditioner/MicSampleRate.value = mic_rate
-	var echo = $VBoxConditioning/HBoxAudioFrame/EchocancelEnabled
-	var denoise = $VBoxConditioning/HBoxAudioFrame/WebRTCdenoiser
-	var agc = $VBoxConditioning/HBoxAudioFrame/AGCEnabled
+	$VBoxConditioning/HBoxAudioFrame/MicSampleRate.value = mic_rate
+	var echo = $VBoxConditioning/HBoxConditioner/EchocancelEnabled
+	var denoise = $VBoxConditioning/HBoxConditioner/WebRTCdenoiser
+	var agc = $VBoxConditioning/HBoxConditioner/AGCEnabled
 	var rates_match := mic_rate == int(AudioServer.get_mix_rate())
 	if not rates_match:
 		echo.set_pressed_no_signal(false)
@@ -249,7 +247,7 @@ func _on_vox_threshold_gui_input(event):
 		$TwoVoipMic.set_vox_threshhold(event.position.x/$HBoxMicTalk/VoxThreshold.size.x)
 
 func _on_play_pressed():
-	$VBoxConditioning/HBoxEchoCancel/VoiceEcho.button_pressed = false
+	$VBoxConditioning/HBoxAudioFrame/VoiceEcho.button_pressed = false
 	if false and audioeffectpitchshift != null:
 		var speedup = $VBoxPlayback/HBoxStream/StreamSpeedup.value
 		AudioServer.set_bus_effect_enabled(speechbusidx, audioeffectpitchshiftidx, (speedup != 1.0))
@@ -278,9 +276,22 @@ func _on_sav_options_item_selected(index):
 		f.close()
 	$VBoxPlayback/HBoxPlaycount/VBoxExpt/SavOptions.select(0)
 
+var metrics_elapsed := 0.0
+
 func _process(delta):
-	var ptt = $HBoxBigButtons/VBoxPTT/PTT.button_pressed
-	previous_ptt = ptt
+	metrics_elapsed += delta
+	if metrics_elapsed < 0.25:
+		return
+	metrics_elapsed = 0.0
+	var mic = $TwoVoipMic
+	var active = mic.conditioner != null and mic.echo_cancel_enabled and $HBoxMicTalk/MicWorking.button_pressed
+	var delay = mic.conditioner.get_stream_delay_ms() if active else -1
+	var erl = mic.conditioner.get_echo_return_loss_db() if active else NAN
+	var erle = mic.conditioner.get_echo_return_loss_enhancement_db() if active else NAN
+	var metrics = $VBoxConditioning/HBoxMetrics
+	metrics.get_node("Delay").text = "Delay %d ms" % delay if delay >= 0 else "Delay — ms"
+	metrics.get_node("ERL").text = "ERL %.1f dB" % erl if is_finite(erl) else "ERL — dB"
+	metrics.get_node("ERLE").text = "ERLE %.1f dB" % erle if is_finite(erle) else "ERLE — dB"
 
 func _on_gain_manual_spin_box_value_changed(value):
 	$TwoVoipMic.set_gain(value)
@@ -329,4 +340,4 @@ func _selected_fault_packet_kind() -> String:
 			$HBoxNetManage/FaultPacketKind.selected).to_lower()
 
 func _on_voice_echo_toggled(toggled_on):
-	$VBoxConditioning/HBoxEchoCancel/AudioStreamVoiceEcho.playing = toggled_on
+	$VBoxConditioning/HBoxAudioFrame/AudioStreamVoiceEcho.playing = toggled_on

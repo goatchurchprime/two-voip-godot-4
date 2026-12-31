@@ -136,22 +136,12 @@ func reset_test_source_clock(speaker: Node) -> void:
 	speaker.source_clock_unix_estimate_usec = 0
 	speaker.source_clock_unix_estimate_valid = false
 	speaker.source_clock_estimate_minus_unix_usec = 0
-	speaker.source_clock_last_selected_timeline_usec = 0
-	speaker.source_clock_last_unix_timeline_usec = 0
-	speaker.source_clock_pre_send_packet_count = 0
 	speaker.source_clock_revision_reason = "uninitialized"
-	speaker.source_clock_offset_observation_count = 0
 	speaker.source_clock_offset_revision_count = 0
-	speaker.source_clock_reference_deviation_usec = 0
-	speaker.source_clock_reference_max_deviation_usec = 0
-	speaker.source_clock_reference_large_change_count = 0
-	speaker.source_clock_last_revision_usec = 0
 	# These test episodes deliberately model unrelated machines on one speaker.
 	# Production episodes retain both offsets across START/END boundaries.
-	speaker.playout_timeline_base_offset_usec = 0
-	speaker.playout_timeline_base_offset_valid = false
-	speaker.playout_timeline_candidate_deviation_usec = 0
-	speaker.playout_timeline_max_deviation_usec = 0
+	if speaker.timing_meter:
+		speaker.timing_meter._reset_clock_diagnostics()
 
 
 func run_startup_padding_arithmetic(speaker: Node) -> void:
@@ -166,7 +156,7 @@ func run_startup_padding_arithmetic(speaker: Node) -> void:
 			start_arrival_usec + 5000, source_usec, 0, true) == 5000)
 	assert(speaker.source_clock_offset_estimate_usec == 250000)
 	assert(speaker.source_clock_offset_revision_count == 1)
-	assert(speaker.source_clock_reference_deviation_usec == 5000)
+	assert(speaker.timing_meter.source_clock_reference_deviation_usec == 5000)
 	# Audio observations measure arrival using the selected clock mapping; they
 	# never revise that mapping themselves.
 	for packet_index in range(8):
@@ -180,10 +170,10 @@ func run_startup_padding_arithmetic(speaker: Node) -> void:
 	assert(speaker.source_clock_offset_uncertainty_usec == 1000)
 	assert(speaker.source_clock_unix_estimate_valid)
 	assert(speaker.source_clock_estimate_minus_unix_usec == -750)
-	speaker.source_clock_pre_send_packet_count = 0
+	speaker.timing_meter.source_clock_pre_send_packet_count = 0
 	assert(speaker.observe_source_clock_timing(source_usec, source_usec) == 0)
-	assert(speaker.source_clock_last_unix_timeline_usec == -750)
-	assert(speaker.source_clock_pre_send_packet_count == 1)
+	assert(speaker.timing_meter.source_clock_last_unix_timeline_usec == -750)
+	assert(speaker.timing_meter.source_clock_pre_send_packet_count == 1)
 	# Reset before testing the ordinary startup calculation below.
 	reset_test_source_clock(speaker)
 	assert(speaker.observe_source_clock_reference(
@@ -252,7 +242,8 @@ func run_speaker_episode(speaker: Node, stream_count: int, encode_base64: bool) 
 	assert(speaker.get_frame_max(0) > 0.0)
 	assert(speaker.get_incoming_bitrate() == 12000)
 	assert(speaker.get_playout_lag_time() >= 0.0)
-	assert(speaker.timing_meter.offset_sample_count == 2)
+	if speaker.timing_meter:
+		assert(speaker.timing_meter.offset_sample_count == 2)
 	assert(speaker.playbackstartframenumber < 0)
 	var hash_responses: Array[Array] = []
 	speaker.hash_response_ready.connect(func(packet):
@@ -278,6 +269,7 @@ func run_mid_join_and_gap(speaker: Node, stream_count: int) -> void:
 	reset_test_source_clock(speaker)
 	const first_frame := 43
 	var next_frame_time_usec := Time.get_ticks_usec()
+	var mid_arrival := next_frame_time_usec + 160000
 	var header := TwoVoipPacket.make_header(
 			TwoVoipPacket.TYPE_START, 960, 48000, 1,
 			TwoVoipPacket.CHUNK_SEQUENCE_PREFIX_SIZE, stream_count, first_frame,
@@ -304,32 +296,56 @@ func run_mid_join_and_gap(speaker: Node, stream_count: int) -> void:
 	assert(speaker.source_bitrate == 16000)
 	speaker.receive_audio_packet(TwoVoipPacket.encode_control_packet(
 			TwoVoipPacket.make_mid(stream_count, first_frame + 8,
-					next_frame_time_usec + 60000, 16000)))
+					next_frame_time_usec + 60000, 16000)), mid_arrival)
 	speaker.force_pending_packet_deadline()
-	assert(speaker.mid_time_error_count == 1)
+	if speaker.timing_meter:
+		assert(speaker.timing_meter._episode.mid_time_error_count == 1)
 	assert(speaker.opusframecount == first_frame + 8)
 	assert(speaker.source_next_frame_count == first_frame + 8)
 	assert(speaker.source_next_frame_time_usec == next_frame_time_usec + 160000)
-	assert(speaker.timing_meter._get_frame_kind(first_frame * 960) \
-			== speaker.timing_meter.FRAME_KIND_SOURCE_GAP)
+	if speaker.timing_meter:
+		assert(speaker.timing_meter._get_frame_kind(first_frame * 960) \
+				== speaker.timing_meter.FRAME_KIND_SOURCE_GAP)
 	assert(speaker.decoded_frame_max_values[
 			first_frame % speaker.decoded_frame_max_values.size()] \
 			== speaker.DISPLAY_SOURCE_GAP)
 	for packet in make_opus_packets(stream_count, false, first_frame + 8):
-		speaker.receive_audio_packet(packet)
+		speaker.receive_audio_packet(packet, mid_arrival + 15000)
 	assert(speaker.opusframecount == first_frame + 10)
-	assert(speaker.timing_meter._get_frame_kind((first_frame + 8) * 960) \
-			== speaker.timing_meter.FRAME_KIND_AUDIO)
+	if speaker.timing_meter:
+		assert(speaker.timing_meter._get_frame_kind((first_frame + 8) * 960) \
+				== speaker.timing_meter.FRAME_KIND_AUDIO)
 	assert(speaker.decoded_frame_max_values[
 			(first_frame + 8) % speaker.decoded_frame_max_values.size()] >= 0.0)
 	for frame in range(first_frame, first_frame + 10):
 		assert(speaker.decoded_frame_max_values[
 				frame % speaker.decoded_frame_max_values.size()] != speaker.DISPLAY_FEC)
 	assert(speaker.source_packet_first_frame_time_usec == next_frame_time_usec + 180000)
-	assert(speaker.last_mid_to_audio_usec >= 0)
+	if speaker.timing_meter:
+		assert(speaker.timing_meter._episode.last_mid_to_audio_usec == 15000)
+		assert(speaker.timing_meter._episode.delayed_mid_audio_count == 0)
 	var footer := TwoVoipPacket.make_footer(stream_count, first_frame + 10, 0.2, 0.0)
 	speaker.receive_audio_packet(TwoVoipPacket.encode_control_packet(footer))
 	assert(not speaker.inopusstream)
+
+
+func run_mid_delivery_diagnostics(speaker: Node) -> void:
+	var meter: TwoVoipTimingMeter = speaker.timing_meter
+	var target: int = speaker.opusframecount + 2
+	meter._record_mid(target, 100000, 0)
+	meter._check_pending_mid_audio(110000, target - 1)
+	assert(meter._episode.pending_mid_frame_count == target)
+	meter._check_pending_mid_audio(160000, target)
+	assert(meter._episode.last_mid_to_audio_usec == 60000)
+	assert(meter._episode.delayed_mid_audio_count == 1)
+	meter._record_mid(target + 1, 180000, 0)
+	meter._check_pending_mid_audio(210000, target + 2)
+	assert(meter.diagnostic_trigger == "MID target packet missing")
+	meter._check_pending_mid_audio(220000, target + 3)
+	assert(meter._episode.delayed_mid_audio_count == 2)
+	meter.begin_episode()
+	assert(meter._episode.delayed_mid_audio_count == 0)
+	assert(meter._episode.pending_mid_frame_count == -1)
 
 
 func run_counter_wrap(speaker: Node, stream_count: int) -> void:
@@ -354,14 +370,14 @@ func run_small_packet_reordering(speaker: Node, stream_count: int) -> void:
 	speaker.receive_audio_packet(packets[1])
 	speaker.receive_audio_packet(packets[1])
 	assert(speaker.get_pending_packet_count() == 1)
-	assert(speaker.duplicate_packet_count == 1)
+	assert(speaker.timing_meter._episode.duplicate_packet_count == 1)
 	speaker.receive_audio_packet(packets[0])
 	speaker.receive_audio_packet(packets[2])
 	assert(speaker.opusframecount == 3)
 	assert(speaker.get_pending_packet_count() == 0)
-	assert(speaker.missing_packet_count == 0)
-	assert(speaker.fec_recovery_count == 0)
-	assert(speaker.loss_silence_count == 0)
+	assert(speaker.timing_meter._episode.missing_packet_count == 0)
+	assert(speaker.timing_meter._episode.fec_recovery_count == 0)
+	assert(speaker.timing_meter._episode.loss_silence_count == 0)
 	speaker.receive_audio_packet(TwoVoipPacket.encode_control_packet(TwoVoipPacket.make_footer(stream_count, 3, 0.06, 0.0)))
 
 
@@ -383,9 +399,9 @@ func run_packet_loss_recovery(speaker: Node, stream_count: int) -> void:
 	speaker.force_pending_packet_deadline()
 	assert(speaker.opusframecount == 3)
 	assert(speaker.get_pending_packet_count() == 0)
-	assert(speaker.missing_packet_count == 1)
-	assert(speaker.fec_recovery_count == 1)
-	assert(speaker.loss_silence_count == 0)
+	assert(speaker.timing_meter._episode.missing_packet_count == 1)
+	assert(speaker.timing_meter._episode.fec_recovery_count == 1)
+	assert(speaker.timing_meter._episode.loss_silence_count == 0)
 	assert(speaker.decoded_frame_max_values[
 			1 % speaker.decoded_frame_max_values.size()] == speaker.DISPLAY_FEC)
 	assert(speaker.decoded_frame_max_values[
@@ -398,8 +414,7 @@ func run_packet_loss_recovery(speaker: Node, stream_count: int) -> void:
 			next_frame_time_usec, 12000, false)
 	speaker.receive_audio_packet(TwoVoipPacket.encode_control_packet(header))
 	packets = make_opus_packets(stream_count, false, 0, 4)
-	# With two consecutive losses, only frame 2 can use frame 3's FEC. Frame 1
-	# must use explicit silence; frame 3 must still be decoded exactly once.
+	# Two losses use PLC first, then request FEC, then decode packet 3 normally.
 	speaker.receive_audio_packet(packets[0])
 	speaker.receive_audio_packet(packets[3])
 	speaker.receive_audio_packet(TwoVoipPacket.encode_control_packet(
@@ -407,11 +422,22 @@ func run_packet_loss_recovery(speaker: Node, stream_count: int) -> void:
 	speaker.force_pending_packet_deadline()
 	assert(speaker.opusframecount == 4)
 	assert(speaker.get_pending_packet_count() == 0)
-	assert(speaker.missing_packet_count == 2)
-	assert(speaker.fec_recovery_count == 1)
-	assert(speaker.loss_silence_count == 1)
+	assert(speaker.timing_meter._episode.missing_packet_count == 2)
+	# The existing FEC display counts both Opus recovery modes.
+	assert(speaker.timing_meter._episode.fec_recovery_count == 2)
+	assert(speaker.timing_meter._episode.loss_silence_count == 0)
+	var reference := AudioStreamPlaybackOpus.new()
+	assert(reference.initialize(48000, 1, 960) == OK)
+	var prefix := TwoVoipPacket.CHUNK_SEQUENCE_PREFIX_SIZE
+	assert(reference.push_opus_packet(TwoVoipPacket.decode_audio_packet(packets[0], false), prefix, 0) == 960)
+	var next := TwoVoipPacket.decode_audio_packet(packets[3], false)
+	for mode in [2, 1, 0]:
+		assert(reference.push_opus_packet(next, prefix, mode) == 960)
+	var expected := reference.get_frame_hash(0, 4 * 960)
+	assert(expected >= 0)
+	assert(speaker.audio_stream_playback_opus.get_frame_hash(-speaker.playbackstartframenumber, 4 * 960) == expected)
 	assert(speaker.decoded_frame_max_values[
-			1 % speaker.decoded_frame_max_values.size()] == speaker.DISPLAY_LOSS)
+			1 % speaker.decoded_frame_max_values.size()] == speaker.DISPLAY_FEC)
 	assert(speaker.decoded_frame_max_values[
 			2 % speaker.decoded_frame_max_values.size()] == speaker.DISPLAY_FEC)
 	assert(speaker.decoded_frame_max_values[
@@ -444,8 +470,8 @@ func run_variable_packet_lengths(speaker: Node, first_stream_count: int) -> void
 						4.0 * frame_size / 48000.0, 0.0)))
 		assert(speaker.opusframecount == 4)
 		assert(speaker.tailframenumber == 4 * frame_size)
-		assert(speaker.missing_packet_count == 0)
-		assert(speaker.fec_recovery_count == 0)
+		assert(speaker.timing_meter._episode.missing_packet_count == 0)
+		assert(speaker.timing_meter._episode.fec_recovery_count == 0)
 
 		stream_count += 1
 		header = TwoVoipPacket.make_header(
@@ -462,9 +488,9 @@ func run_variable_packet_lengths(speaker: Node, first_stream_count: int) -> void
 		speaker.force_pending_packet_deadline()
 		assert(speaker.opusframecount == 3)
 		assert(speaker.tailframenumber == 3 * frame_size)
-		assert(speaker.missing_packet_count == 1)
-		assert(speaker.fec_recovery_count == 1)
-		assert(speaker.loss_silence_count == 0)
+		assert(speaker.timing_meter._episode.missing_packet_count == 1)
+		assert(speaker.timing_meter._episode.fec_recovery_count == 1)
+		assert(speaker.timing_meter._episode.loss_silence_count == 0)
 		stream_count += 1
 
 
@@ -503,10 +529,10 @@ func run_audio_before_header(speaker: Node, stream_count: int) -> void:
 			next_frame_time_usec, 12000, true)
 	speaker.receive_audio_packet(TwoVoipPacket.encode_control_packet(header))
 	assert(speaker.get_preheader_packet_count() == 0)
-	assert(speaker.preheader_wrong_parity_discard_count == 1)
+	assert(speaker.timing_meter._episode.preheader_wrong_parity_discard_count == 1)
 	speaker.receive_audio_packet(packets[1])
 	assert(speaker.opusframecount == 2)
-	assert(speaker.dropped_packet_count == 0)
+	assert(speaker.timing_meter._episode.dropped_packet_count == 0)
 	speaker.receive_audio_packet(TwoVoipPacket.encode_control_packet(
 			TwoVoipPacket.make_footer(stream_count, 2, 0.04, 0.0)))
 
@@ -534,7 +560,7 @@ func run_control_packet_reordering(speaker: Node, stream_count: int) -> void:
 	assert(speaker.decoded_frame_max_values[
 			1 % speaker.decoded_frame_max_values.size()] \
 			== speaker.DISPLAY_SOURCE_GAP)
-	assert(speaker.missing_packet_count == 0)
+	assert(speaker.timing_meter._episode.missing_packet_count == 0)
 	speaker.receive_audio_packet(TwoVoipPacket.encode_control_packet(
 			TwoVoipPacket.make_footer(stream_count, 3, 0.06, 0.0)))
 	assert(not speaker.inopusstream)
@@ -586,7 +612,7 @@ func run_missing_episode_controls(speaker: Node, stream_count: int) -> void:
 	assert(speaker.opusstreamcount == stream_count)
 	assert(speaker.opusframecount == required_packets)
 	assert(speaker.fabricated_start_active)
-	assert(speaker.fabricated_start_count == 1)
+	assert(speaker.timing_meter.fabricated_start_count == 1)
 	assert(speaker.get_pending_packet_count() == 0)
 
 	# A delayed real START confirms configuration but must not reset playback.
@@ -597,7 +623,7 @@ func run_missing_episode_controls(speaker: Node, stream_count: int) -> void:
 			next_frame_time_usec, 12000, false)
 	speaker.receive_audio_packet(TwoVoipPacket.encode_control_packet(header))
 	assert(not speaker.fabricated_start_active)
-	assert(speaker.fabricated_start_confirmation_count == 1)
+	assert(speaker.timing_meter.fabricated_start_confirmation_count == 1)
 	assert(speaker.opusframecount == frame_count_before_confirmation)
 	speaker.receive_audio_packet(TwoVoipPacket.encode_control_packet(
 			TwoVoipPacket.make_footer(
@@ -633,12 +659,12 @@ func run_missing_episode_controls(speaker: Node, stream_count: int) -> void:
 	speaker.receive_audio_packet(TwoVoipPacket.encode_control_packet(header))
 	for packet in make_opus_packets(stream_count, false, 0, 2):
 		speaker.receive_audio_packet(packet)
-	var timeout_count_before: int = speaker.missing_footer_timeout_count
+	var timeout_count_before: int = speaker.timing_meter.missing_footer_timeout_count
 	speaker.last_episode_packet_arrival_usec -= \
 			roundi((speaker.missing_footer_timeout + 0.1) * 1000000.0)
 	speaker._physics_process(0.0)
 	assert(not speaker.inopusstream)
-	assert(speaker.missing_footer_timeout_count == timeout_count_before + 1)
+	assert(speaker.timing_meter.missing_footer_timeout_count == timeout_count_before + 1)
 	assert("missing END" in speaker.timing_meter.diagnostic_trigger)
 
 
@@ -670,8 +696,9 @@ func run_receiver_playback_restart(speaker: Node, stream_count: int) -> void:
 	assert(speaker.audio_stream_playback_opus.is_playing())
 	assert(speaker.inopusstream)
 	assert(speaker.opusframecount == 4)
-	assert(speaker.playback_restart_count == 1)
-	assert("starvation" in speaker.timing_meter.diagnostic_trigger)
+	if speaker.timing_meter:
+		assert(speaker.timing_meter._episode.playback_restart_count == 1)
+		assert("starvation" in speaker.timing_meter.diagnostic_trigger)
 	speaker.receive_audio_packet(TwoVoipPacket.encode_control_packet(TwoVoipPacket.make_footer(stream_count, 4, 0.08, 0.0)))
 	speaker.stale_episode_timeout = previous_stale_timeout
 
@@ -699,7 +726,7 @@ func run_initial_lead_trim(speaker: Node, stream_count: int) -> void:
 	assert(speaker.initial_wire_packets_to_skip == 0)
 	assert(speaker.source_next_frame_count == skipped_frames)
 	assert(speaker.opusframecount == 41)
-	assert(speaker.dropped_packet_count == 0)
+	assert(speaker.timing_meter._episode.dropped_packet_count == 0)
 	assert(speaker.initial_playout_padding_aligned)
 	# The lead boundary audits the START calculation. It must not insert a
 	# second padding block or move the playback origin.
@@ -724,10 +751,6 @@ func run_receiver_clock_stall_recovery(speaker: Node, stream_count: int) -> void
 	for packet in make_opus_packets(stream_count, false, 2, 1):
 		speaker.receive_audio_packet(packet)
 	assert(speaker.audio_stream_playback_opus == uninterrupted_playback)
-	assert(speaker.playback_restart_count == 0)
-	assert(speaker.playback_clock_stall_count == 1)
-	assert(speaker.playback_clock_stall_total_usec \
-			> speaker.PLAYBACK_CLOCK_STALL_TOLERANCE_USEC)
 	# The audio thread may begin consuming recovery debt before this assertion.
 	assert(speaker.playout_delay_extension_usec > 0)
 	assert(speaker.playout_delay_extension_usec == roundi(
@@ -735,7 +758,12 @@ func run_receiver_clock_stall_recovery(speaker: Node, stream_count: int) -> void
 			* 1000000.0 / speaker.opus_sample_rate))
 	assert(speaker.inopusstream)
 	assert(speaker.opusframecount == 3)
-	assert("local playback pause" in speaker.timing_meter.diagnostic_trigger)
+	if speaker.timing_meter:
+		assert(speaker.timing_meter._episode.playback_restart_count == 0)
+		assert(speaker.timing_meter._episode.playback_clock_stall_count == 1)
+		assert(speaker.timing_meter._episode.playback_clock_stall_total_usec \
+				> speaker.PLAYBACK_CLOCK_STALL_TOLERANCE_USEC)
+		assert("local playback pause" in speaker.timing_meter.diagnostic_trigger)
 	speaker.receive_audio_packet(TwoVoipPacket.encode_control_packet(TwoVoipPacket.make_footer(stream_count, 2, 0.04, 0.0)))
 
 
@@ -757,12 +785,13 @@ func run_receiver_input_starvation_extends_playout(speaker: Node, stream_count: 
 	for packet in make_opus_packets(stream_count, false, 2, 1):
 		speaker.receive_audio_packet(packet)
 	assert(speaker.audio_stream_playback_opus == starved_playback)
-	assert(speaker.playback_restart_count == 0)
 	assert(speaker.inopusstream)
 	assert(speaker.opusframecount == 3)
 	assert(speaker.playout_delay_extension_usec > 0)
 	assert(speaker.get_effective_playout_lag_target() > speaker.audio_buffer_lag_time_target)
-	assert("input starvation" in speaker.timing_meter.diagnostic_trigger)
+	if speaker.timing_meter:
+		assert(speaker.timing_meter._episode.playback_restart_count == 0)
+		assert("input starvation" in speaker.timing_meter.diagnostic_trigger)
 	assert(starved_playback.get_playout_recovery_remaining_frames() > 0)
 	speaker.receive_audio_packet(TwoVoipPacket.encode_control_packet(TwoVoipPacket.make_footer(stream_count, 2, 0.04, 0.0)))
 
@@ -818,7 +847,7 @@ func run_receiver_backlog_restart(speaker: Node, stream_count: int) -> void:
 		speaker.receive_audio_packet(packet)
 	assert(speaker.inopusstream)
 	assert(speaker.opusframecount == 160)
-	assert(speaker.playback_restart_count > 0)
+	assert(speaker.timing_meter._episode.playback_restart_count > 0)
 	assert(speaker.audio_stream_playback_opus.is_playing())
 	assert(speaker.audio_stream_playback_opus.queue_length_frames() <= 3 * 48000)
 	speaker.receive_audio_packet(TwoVoipPacket.encode_control_packet(TwoVoipPacket.make_footer(stream_count, 160, 3.2, 0.0)))
@@ -1105,6 +1134,13 @@ func run_tests() -> void:
 	get_root().add_child(player)
 	var speaker := preload("res://addons/twovoip/voiphelper/two_voip_speaker.tscn").instantiate()
 	player.add_child(speaker)
+	# Exercise the same PCM hash, padding and recovery assertions before attaching the meter.
+	speaker.init_voip_speaker()
+	run_speaker_episode(speaker, 1, false)
+	run_receiver_clock_stall_recovery(speaker, 2)
+	run_receiver_input_starvation_extends_playout(speaker, 3)
+	run_receiver_playback_restart(speaker, 4)
+	run_mid_join_and_gap(speaker, 5)
 	var timing_meter := preload("res://addons/twovoip/voiphelper/two_voip_timing_meter.tscn").instantiate()
 	get_root().add_child(timing_meter)
 	assert(timing_meter is TwoVoipTimingMeter)
@@ -1128,9 +1164,9 @@ func run_tests() -> void:
 	assert(found_arrival_spark)
 	# Before playback establishes an actual source-to-speaker mapping, red uses
 	# the independently drawn target rather than arrival statistics.
-	speaker.playout_timeline_offset_usec = 700000
+	timing_meter.provisional_offset_usec = 700000
 	assert(is_equal_approx(timing_meter._get_audible_timeline_ms(), 600.0))
-	speaker.playout_timeline_offset_usec = 0
+	timing_meter.provisional_offset_usec = 0
 	timing_meter._reset_offset_statistics()
 	run_startup_padding_arithmetic(speaker)
 	speaker.packet_orderer.enabled = false
@@ -1152,18 +1188,17 @@ func run_tests() -> void:
 			aligned_timeline_ms + 5.0))
 	assert(is_equal_approx(timing_meter._get_target_timeline_ms(), 600.0))
 	speaker.source_clock_offset_estimate_usec = established_clock_estimate_usec
-	speaker.playout_timeline_offset_usec += 100000
+	timing_meter.playout_timeline_base_offset_usec += 100000
 	assert(is_equal_approx(timing_meter._get_audible_timeline_ms(),
 			aligned_timeline_ms + 100.0))
-	speaker.playout_timeline_offset_usec -= 100000
+	timing_meter.playout_timeline_base_offset_usec -= 100000
 	speaker.playout_delay_extension_usec += 100000
-	speaker.playout_timeline_offset_usec += 100000
 	assert(is_equal_approx(timing_meter._get_audible_timeline_ms(),
 			aligned_timeline_ms + 100.0))
 	speaker.playout_delay_extension_usec -= 100000
-	speaker.playout_timeline_offset_usec -= 100000
 	run_speaker_episode(speaker, 9, true)
 	run_mid_join_and_gap(speaker, 10)
+	run_mid_delivery_diagnostics(speaker)
 	run_counter_wrap(speaker, 11)
 	run_small_packet_reordering(speaker, 12)
 	run_packet_loss_recovery(speaker, 20)
@@ -1241,9 +1276,9 @@ func run_tests() -> void:
 	timing_meter._update_overflow(591.0, 600.0, 28000, 1200)
 	assert(timing_meter.buffer_left_overflow_count == previous_overflow_count + 1)
 	assert("acquisition interval" in timing_meter.diagnostic_trigger)
-	var previous_timeline_offset: int = speaker.playout_timeline_offset_usec
+	var previous_timeline_offset: int = timing_meter.playout_timeline_base_offset_usec
 	var previous_mismatch_count: int = timing_meter.timing_buffer_mismatch_count
-	speaker.playout_timeline_offset_usec += 100000
+	timing_meter.playout_timeline_base_offset_usec += 100000
 	speaker.playingrecording = true
 	timing_meter._update_usec_consistency(590.0, 28000, 1200)
 	assert(timing_meter.timing_buffer_mismatch_count == previous_mismatch_count)
@@ -1251,7 +1286,7 @@ func run_tests() -> void:
 	timing_meter._update_usec_consistency(590.0, 28000, 1200)
 	assert(timing_meter.timing_buffer_mismatch_count == previous_mismatch_count + 1)
 	assert("source usec timeline" in timing_meter.diagnostic_trigger)
-	speaker.playout_timeline_offset_usec = previous_timeline_offset
+	timing_meter.playout_timeline_base_offset_usec = previous_timeline_offset
 	speaker.inopusstream = previous_stream_state
 	timing_meter.buffer_left_overflowing = previous_overflow_state
 	timing_meter.capture_timing_anomalies = previous_capture_setting

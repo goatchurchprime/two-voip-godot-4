@@ -230,18 +230,14 @@ text = "Audio conditioning"
 horizontal_alignment = 1
 vertical_alignment = 1
 
-[node name="HBoxConditioner" type="HBoxContainer" parent="VBoxConditioning" unique_id=645829932]
+[node name="HBoxAudioFrame" type="HBoxContainer" parent="VBoxConditioning" unique_id=645829932]
 layout_mode = 2
 
-[node name="Label" type="Label" parent="VBoxConditioning/HBoxConditioner" unique_id=1126419016]
-layout_mode = 2
-text = "Mono voice"
-
-[node name="LabSampleRate" type="Label" parent="VBoxConditioning/HBoxConditioner" unique_id=291153900]
+[node name="LabSampleRate" type="Label" parent="VBoxConditioning/HBoxAudioFrame" unique_id=291153900]
 layout_mode = 2
 text = "Mic sampled"
 
-[node name="MicSampleRate" type="SpinBox" parent="VBoxConditioning/HBoxConditioner" unique_id=1440007066]
+[node name="MicSampleRate" type="SpinBox" parent="VBoxConditioning/HBoxAudioFrame" unique_id=1440007066]
 custom_minimum_size = Vector2(95, 0)
 layout_mode = 2
 min_value = 20.0
@@ -250,19 +246,28 @@ value = 44100.0
 editable = false
 suffix = "Hz"
 
-[node name="HBoxAudioFrame" type="HBoxContainer" parent="VBoxConditioning" unique_id=256979740]
+[node name="VoiceEcho" type="Button" parent="VBoxConditioning/HBoxAudioFrame" unique_id=689498876]
+layout_mode = 2
+toggle_mode = true
+text = "Simulate Voice to Echo"
+
+[node name="AudioStreamVoiceEcho" type="AudioStreamPlayer" parent="VBoxConditioning/HBoxAudioFrame" unique_id=2102635565]
+stream = ExtResource("5_85ctl")
+volume_db = 10.0
+
+[node name="HBoxConditioner" type="HBoxContainer" parent="VBoxConditioning" unique_id=256979740]
 layout_mode = 2
 
-[node name="EchocancelEnabled" type="CheckButton" parent="VBoxConditioning/HBoxAudioFrame" unique_id=1247742985]
+[node name="EchocancelEnabled" type="CheckButton" parent="VBoxConditioning/HBoxConditioner" unique_id=1247742985]
 layout_mode = 2
 button_pressed = true
 text = "Echo  cancel"
 
-[node name="Label" type="Label" parent="VBoxConditioning/HBoxAudioFrame" unique_id=1460279589]
+[node name="Label" type="Label" parent="VBoxConditioning/HBoxConditioner" unique_id=1460279589]
 layout_mode = 2
 text = "Denoising"
 
-[node name="WebRTCdenoiser" type="OptionButton" parent="VBoxConditioning/HBoxAudioFrame" unique_id=382682775]
+[node name="WebRTCdenoiser" type="OptionButton" parent="VBoxConditioning/HBoxConditioner" unique_id=382682775]
 layout_mode = 2
 selected = 2
 item_count = 5
@@ -277,22 +282,34 @@ popup/item_3/id = 3
 popup/item_4/text = "Very high"
 popup/item_4/id = 4
 
-[node name="AGCEnabled" type="CheckButton" parent="VBoxConditioning/HBoxAudioFrame" unique_id=271496691]
+[node name="AGCEnabled" type="CheckButton" parent="VBoxConditioning/HBoxConditioner" unique_id=271496691]
 layout_mode = 2
 button_pressed = true
 text = "Automatic Gain Control"
 
-[node name="HBoxEchoCancel" type="HBoxContainer" parent="VBoxConditioning" unique_id=66060305]
+[node name="HBoxMetrics" type="HBoxContainer" parent="VBoxConditioning"]
 layout_mode = 2
 
-[node name="VoiceEcho" type="Button" parent="VBoxConditioning/HBoxEchoCancel" unique_id=689498876]
+[node name="Delay" type="Label" parent="VBoxConditioning/HBoxMetrics"]
 layout_mode = 2
-toggle_mode = true
-text = "VoiceEcho"
+size_flags_horizontal = 3
+mouse_filter = 1
+tooltip_text = "Estimated delay between speaker output and microphone input."
+text = "Delay — ms"
 
-[node name="AudioStreamVoiceEcho" type="AudioStreamPlayer" parent="VBoxConditioning/HBoxEchoCancel" unique_id=2102635565]
-stream = ExtResource("5_85ctl")
-volume_db = 10.0
+[node name="ERL" type="Label" parent="VBoxConditioning/HBoxMetrics"]
+layout_mode = 2
+size_flags_horizontal = 3
+mouse_filter = 1
+tooltip_text = "Echo return loss. How much quieter the echo is at the microphone."
+text = "ERL — dB"
+
+[node name="ERLE" type="Label" parent="VBoxConditioning/HBoxMetrics"]
+layout_mode = 2
+size_flags_horizontal = 3
+mouse_filter = 1
+tooltip_text = "Echo return loss enhancement. How much more echo the canceller removes."
+text = "ERLE — dB"
 
 [node name="VBoxFrameLength" type="VBoxContainer" parent="." unique_id=801652356]
 layout_mode = 2
@@ -809,8 +826,8 @@ offset_bottom = 23.0
 text = "sil"
 
 [connection signal="gui_input" from="HBoxMicTalk/VoxThreshold" to="." method="_on_vox_threshold_gui_input"]
+[connection signal="toggled" from="VBoxConditioning/HBoxAudioFrame/VoiceEcho" to="." method="_on_voice_echo_toggled"]
 [connection signal="value_changed" from="VBoxFrameLength/HBoxOpusFrame/GainManualSpinBox" to="." method="_on_gain_manual_spin_box_value_changed"]
-[connection signal="toggled" from="VBoxConditioning/HBoxEchoCancel/VoiceEcho" to="." method="_on_voice_echo_toggled"]
 [connection signal="pressed" from="VBoxPlayback/HBoxPlaycount/Play" to="." method="_on_play_pressed"]
 [connection signal="item_selected" from="VBoxPlayback/HBoxPlaycount/VBoxExpt/SavOptions" to="." method="_on_sav_options_item_selected"]
 [connection signal="broker_connection_failed" from="MQTTnetwork/MQTT" to="MQTTnetwork" method="_on_mqtt_broker_connection_failed"]

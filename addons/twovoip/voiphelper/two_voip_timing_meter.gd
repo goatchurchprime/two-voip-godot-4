@@ -32,6 +32,51 @@ const TIMING_ANOMALY_LOG_PATH := "user://two_voip_timing_anomalies.jsonl"
 @export var capture_timing_anomalies := true
 
 var speaker: Node = null
+var provisional_offset_usec := 0
+var playout_timeline_base_offset_usec := 0
+var playout_timeline_base_offset_valid := false
+var playout_timeline_candidate_deviation_usec := 0
+var playout_timeline_max_deviation_usec := 0
+var playout_timeline_offset_usec: int:
+	get:
+		var base := playout_timeline_base_offset_usec if playout_timeline_base_offset_valid else provisional_offset_usec
+		return base + speaker.playout_delay_extension_usec if speaker else 0
+
+var source_clock_last_selected_timeline_usec := 0
+var source_clock_last_unix_timeline_usec := 0
+var source_clock_pre_send_packet_count := 0
+var source_clock_offset_observation_count := 0
+var source_clock_reference_deviation_usec := 0
+var source_clock_reference_max_deviation_usec := 0
+var source_clock_reference_large_change_count := 0
+var source_clock_last_revision_usec := 0
+var fabricated_start_count := 0
+var fabricated_start_confirmation_count := 0
+var missing_footer_timeout_count := 0
+
+# Reset these counters together on START. Clock observations span episodes.
+class _Episode:
+	var playback_restart_count := 0
+	var playback_clock_stall_count := 0
+	var playback_clock_stall_total_usec := 0
+	var playback_clock_last_stall_usec := 0
+	var minimum_lag := -1.0
+	var dropped_packet_count := 0
+	var duplicate_packet_count := 0
+	var preheader_wrong_parity_discard_count := 0
+	var missing_packet_count := 0
+	var fec_recovery_count := 0
+	var loss_silence_count := 0
+	var mid_time_error_count := 0
+	var delayed_mid_audio_count := 0
+	var pending_mid_frame_count := -1
+	var pending_mid_arrival_usec := 0
+	var last_mid_to_audio_usec := -1
+	var initial_source_clock_offset_revision_count := 0
+	var silence_recovery_baseline := 0
+	var speedup_recovery_baseline := 0
+
+var _episode := _Episode.new()
 var diagnostic_trigger := "idle"
 var audible_level_brightness := 0.0
 
@@ -73,6 +118,12 @@ func _ready():
 
 
 func bind_speaker(p_speaker: Node):
+	if speaker != p_speaker:
+		_reset_clock_diagnostics()
+		fabricated_start_count = 0
+		fabricated_start_confirmation_count = 0
+		missing_footer_timeout_count = 0
+
 	speaker = p_speaker
 	_collect_scene_nodes()
 	configure(speaker.opus_sample_rate, speaker.opusframesize)
@@ -80,11 +131,29 @@ func bind_speaker(p_speaker: Node):
 	update_display(0.0)
 
 
+func _reset_clock_diagnostics():
+	source_clock_last_selected_timeline_usec = 0
+	source_clock_last_unix_timeline_usec = 0
+	source_clock_pre_send_packet_count = 0
+	source_clock_offset_observation_count = 0
+	source_clock_reference_deviation_usec = 0
+	source_clock_reference_max_deviation_usec = 0
+	source_clock_reference_large_change_count = 0
+	source_clock_last_revision_usec = 0
+	provisional_offset_usec = 0
+	playout_timeline_base_offset_usec = 0
+	playout_timeline_base_offset_valid = false
+	playout_timeline_candidate_deviation_usec = 0
+	playout_timeline_max_deviation_usec = 0
+
+
 func configure(sample_rate: int, frame_size: int):
 	_rebuild_arrival_sparks(sample_rate, frame_size)
 
 
 func begin_episode():
+	_episode = _Episode.new()
+	provisional_offset_usec = 0
 	_reset_offset_statistics()
 	tail_alignment_sample_count = 0
 	tail_alignment_current_ms = 0.0
@@ -106,6 +175,94 @@ func begin_episode():
 
 func set_trigger(trigger: String):
 	diagnostic_trigger = trigger
+
+
+func _check_clock_reference(deviation: int):
+	source_clock_reference_deviation_usec = deviation
+	source_clock_reference_max_deviation_usec = maxi(source_clock_reference_max_deviation_usec, absi(deviation))
+	if absi(deviation) >= speaker.SOURCE_CLOCK_REFERENCE_DEBUG_TOLERANCE_USEC:
+		source_clock_reference_large_change_count += 1
+		push_error("TwoVoIP clock reference changed by %+.3f ms; holding %.3f ms offset" % [
+				deviation / 1000.0, speaker.source_clock_offset_estimate_usec / 1000.0])
+		set_trigger("clock reference discontinuity %+.1f ms (held)" % (deviation / 1000.0))
+	elif absi(deviation) > speaker.SOURCE_CLOCK_REFERENCE_TUNING_TOLERANCE_USEC:
+		push_warning("TwoVoIP clock reference differs by %+.3f ms; holding %.3f ms offset" % [
+				deviation / 1000.0, speaker.source_clock_offset_estimate_usec / 1000.0])
+
+
+func _record_clock_timing(selected_usec: int):
+	source_clock_offset_observation_count += 1
+	source_clock_last_selected_timeline_usec = selected_usec
+	if speaker.source_clock_unix_estimate_valid:
+		source_clock_last_unix_timeline_usec = selected_usec + speaker.source_clock_estimate_minus_unix_usec
+	if selected_usec < roundi(TwoVoipPacket.ACQUISITION_TIME_ESTIMATE * 1000000.0):
+		source_clock_pre_send_packet_count += 1
+
+
+func _record_mid(frame: int, arrival_usec: int, residual_usec: int):
+	if residual_usec != 0:
+		_episode.mid_time_error_count += 1
+		set_trigger("MID time error → apply counter")
+		push_error("TwoVoIP MID time error stream=%d frame=%d previous_frame=%d residual=%+d usec" % [
+				speaker.opusstreamcount, frame, speaker.source_next_frame_count, residual_usec])
+	if frame > speaker.opusframecount:
+		_episode.pending_mid_frame_count = frame
+		_episode.pending_mid_arrival_usec = arrival_usec
+
+
+func _check_pending_mid_audio(arrival_usec: int, frame: int):
+	if _episode.pending_mid_frame_count < 0 or frame < _episode.pending_mid_frame_count:
+		return
+	var missing := frame != _episode.pending_mid_frame_count
+	_episode.pending_mid_frame_count = -1
+	if missing:
+		set_trigger("MID target packet missing")
+	else:
+		_episode.last_mid_to_audio_usec = arrival_usec - _episode.pending_mid_arrival_usec
+		var chunk_usec := roundi(speaker.opusframesize * 1000000.0 / speaker.opus_sample_rate)
+		if _episode.last_mid_to_audio_usec <= maxi(50000, 2 * chunk_usec):
+			return
+		set_trigger("MID-to-audio delivery delay")
+		push_warning("TwoVoIP MID preceded frame %d by %.1f ms on the reliable path" % [frame, _episode.last_mid_to_audio_usec / 1000.0])
+	_episode.delayed_mid_audio_count += 1
+
+
+func _account_playback_recovery():
+	var playback = speaker.audio_stream_playback_opus
+	var silence: int = playback.get_silence_recovery_frames()
+	var speedup: int = playback.get_speedup_recovery_frames()
+	if silence > _episode.silence_recovery_baseline:
+		set_trigger("catch-up → crossed %.1f ms of zero PCM" % ((silence - _episode.silence_recovery_baseline) * 1000.0 / speaker.opus_sample_rate))
+	elif speedup > _episode.speedup_recovery_baseline:
+		set_trigger("catch-up → %.2fx playback recovered %.1f ms" % [
+				speaker.maximum_playout_recovery_speed, (speedup - _episode.speedup_recovery_baseline) * 1000.0 / speaker.opus_sample_rate])
+	_episode.silence_recovery_baseline = silence
+	_episode.speedup_recovery_baseline = speedup
+
+
+func _record_queue_minimum():
+	var lag: float = speaker.get_playout_lag_time()
+	if _episode.minimum_lag < 0.0 or lag < _episode.minimum_lag:
+		_episode.minimum_lag = lag
+
+
+func _report_episode_end():
+	set_trigger("END → drain episode")
+	var playback = speaker.audio_stream_playback_opus
+	print("TwoVoIP speaker END stream=%d minimum_buffer=%.3f s target=%.3f s slip=%.3f s zero_recovery=%.3f s speed_recovery=%.3f s restarts=%d stale=%d duplicate=%d missing=%d fec=%d silence=%d" % [
+			speaker.opusstreamcount, _episode.minimum_lag, speaker.get_effective_playout_lag_target(),
+			speaker.playout_delay_extension_usec / 1000000.0,
+			playback.get_silence_recovery_frames() / float(speaker.opus_sample_rate) if playback else 0.0,
+			playback.get_speedup_recovery_frames() / float(speaker.opus_sample_rate) if playback else 0.0,
+			_episode.playback_restart_count, _episode.dropped_packet_count, _episode.duplicate_packet_count,
+			_episode.missing_packet_count, _episode.fec_recovery_count, _episode.loss_silence_count])
+
+
+func _record_stall(stalled_usec: int):
+	_episode.playback_clock_stall_count += 1
+	_episode.playback_clock_stall_total_usec += stalled_usec
+	_episode.playback_clock_last_stall_usec = stalled_usec
+	record_local_playback_stall()
 
 
 func record_local_playback_stall():
@@ -180,14 +337,14 @@ func commit_packet_to_playout():
 	initial_alignment_residual_ms = measured_audible_timeline_ms \
 			- displayed_audible_timeline_ms
 	audible_timeline_aligned = true
-	var clean_episode_start: bool = speaker.mid_time_error_count == 0 \
-			and speaker.dropped_packet_count == 0 \
-			and speaker.duplicate_packet_count == 0 \
-			and speaker.playback_restart_count == 0 \
-			and speaker.playback_clock_stall_count == 0 \
+	var clean_episode_start: bool = _episode.mid_time_error_count == 0 \
+			and _episode.dropped_packet_count == 0 \
+			and _episode.duplicate_packet_count == 0 \
+			and _episode.playback_restart_count == 0 \
+			and _episode.playback_clock_stall_count == 0 \
 			and speaker.playout_delay_extension_usec == 0 \
 			and speaker.source_clock_offset_revision_count \
-					== speaker.initial_source_clock_offset_revision_count \
+					== _episode.initial_source_clock_offset_revision_count \
 			and speaker.source_next_frame_count == 0
 	if clean_episode_start and not speaker.playingrecording \
 			and absf(initial_alignment_residual_ms) \
@@ -357,7 +514,9 @@ func anomaly_snapshot(reason: String, queue_ms: float,
 		ring_queue_frames: int, ring_read_frame: int) -> Dictionary:
 	var audible_timeline_ms := _get_audible_timeline_ms()
 	var pcm_tail_boundary_ms: float = audible_timeline_ms - queue_ms
-	var committed_packet_time_ms: float = pcm_tail_boundary_ms
+	var playback = speaker.audio_stream_playback_opus
+	var frame_ms: float = 1000.0 / speaker.opus_sample_rate
+	var padding: int = speaker.playback_padding_end_frame - speaker.playbackstartframenumber
 	return {
 		"reason": reason,
 		"unix_time_usec": int(Time.get_unix_time_from_system() * 1000000.0),
@@ -366,43 +525,27 @@ func anomaly_snapshot(reason: String, queue_ms: float,
 		"in_stream": speaker.inopusstream,
 		"queue_ms": queue_ms,
 		"target_ms": _get_target_timeline_ms(),
-		"effective_playout_lag_ms": \
-				speaker.get_effective_playout_lag_target() * 1000.0,
+		"effective_playout_lag_ms": speaker.get_effective_playout_lag_target() * 1000.0,
 		"audible_timeline_ms": audible_timeline_ms,
 		"initial_alignment_residual_ms": initial_alignment_residual_ms,
-		"source_clock_offset_estimate_ms": \
-				speaker.source_clock_offset_estimate_usec / 1000.0,
-		"source_clock_offset_lower_bound_ms": \
-				speaker.source_clock_offset_lower_bound_usec / 1000.0,
-		"source_clock_offset_upper_bound_ms": \
-				speaker.source_clock_offset_upper_bound_usec / 1000.0,
-		"source_clock_offset_uncertainty_ms": \
-				speaker.source_clock_offset_uncertainty_usec / 1000.0,
+		"source_clock_offset_estimate_ms": speaker.source_clock_offset_estimate_usec / 1000.0,
+		"source_clock_offset_lower_bound_ms": speaker.source_clock_offset_lower_bound_usec / 1000.0,
+		"source_clock_offset_upper_bound_ms": speaker.source_clock_offset_upper_bound_usec / 1000.0,
+		"source_clock_offset_uncertainty_ms": speaker.source_clock_offset_uncertainty_usec / 1000.0,
 		"source_clock_probe_rtt_ms": speaker.source_clock_probe_rtt_usec / 1000.0,
 		"source_clock_unix_estimate_valid": speaker.source_clock_unix_estimate_valid,
-		"source_clock_unix_estimate_ms": \
-				speaker.source_clock_unix_estimate_usec / 1000.0,
-		"source_clock_estimate_minus_unix_ms": \
-				speaker.source_clock_estimate_minus_unix_usec / 1000.0,
-		"source_clock_last_selected_timeline_ms": \
-				speaker.source_clock_last_selected_timeline_usec / 1000.0,
-		"source_clock_last_unix_timeline_ms": \
-				speaker.source_clock_last_unix_timeline_usec / 1000.0,
-		"source_clock_pre_send_packet_count": \
-				speaker.source_clock_pre_send_packet_count,
+		"source_clock_unix_estimate_ms": speaker.source_clock_unix_estimate_usec / 1000.0,
+		"source_clock_estimate_minus_unix_ms": speaker.source_clock_estimate_minus_unix_usec / 1000.0,
+		"source_clock_last_selected_timeline_ms": source_clock_last_selected_timeline_usec / 1000.0,
+		"source_clock_last_unix_timeline_ms": source_clock_last_unix_timeline_usec / 1000.0,
+		"source_clock_pre_send_packet_count": source_clock_pre_send_packet_count,
 		"source_clock_revision_reason": speaker.source_clock_revision_reason,
-		"source_clock_offset_observations": \
-				speaker.source_clock_offset_observation_count,
-		"source_clock_offset_revisions": \
-				speaker.source_clock_offset_revision_count,
-		"source_clock_last_revision_ms": \
-				speaker.source_clock_last_revision_usec / 1000.0,
-		"source_clock_reference_deviation_ms": \
-				speaker.source_clock_reference_deviation_usec / 1000.0,
-		"source_clock_reference_max_deviation_ms": \
-				speaker.source_clock_reference_max_deviation_usec / 1000.0,
-		"source_clock_reference_large_changes": \
-				speaker.source_clock_reference_large_change_count,
+		"source_clock_offset_observations": source_clock_offset_observation_count,
+		"source_clock_offset_revisions": speaker.source_clock_offset_revision_count,
+		"source_clock_last_revision_ms": source_clock_last_revision_usec / 1000.0,
+		"source_clock_reference_deviation_ms": source_clock_reference_deviation_usec / 1000.0,
+		"source_clock_reference_max_deviation_ms": source_clock_reference_max_deviation_usec / 1000.0,
+		"source_clock_reference_large_changes": source_clock_reference_large_change_count,
 		"yellow_timeline_ms": TwoVoipPacket.ACQUISITION_TIME_ESTIMATE * 1000.0 \
 				+ transport_current_ms,
 		"cyan_tail_timeline_ms": pcm_tail_boundary_ms,
@@ -414,50 +557,34 @@ func anomaly_snapshot(reason: String, queue_ms: float,
 		"initial_declared_lead_frames": speaker.initial_playout_declared_lead_frame_count,
 		"initial_retained_lead_frames": speaker.initial_playout_lead_frame_count,
 		"initial_skipped_lead_frames": speaker.initial_playout_skipped_frame_count,
-		"initial_start_arrival_timeline_ms": \
-				speaker.initial_start_arrival_timeline_usec / 1000.0,
-		"initial_padding_frames": speaker.playback_padding_end_frame \
-				- speaker.playbackstartframenumber,
-		"initial_padding_ms": (speaker.playback_padding_end_frame \
-				- speaker.playbackstartframenumber) * 1000.0 \
-				/ speaker.opus_sample_rate,
+		"initial_start_arrival_timeline_ms": speaker.initial_start_arrival_timeline_usec / 1000.0,
+		"initial_padding_frames": padding,
+		"initial_padding_ms": padding * frame_ms,
 		"playout_extension_ms": speaker.playout_delay_extension_usec / 1000.0,
-		"playout_recovery_target_ms": speaker.playout_recovery_target_frames \
-				* 1000.0 / speaker.opus_sample_rate,
-		"recovery_pending_ms": speaker.audio_stream_playback_opus.get_playout_recovery_remaining_frames()
-				* 1000.0 / speaker.opus_sample_rate
-				if speaker.audio_stream_playback_opus else 0.0,
-		"silence_recovery_ms": speaker.audio_stream_playback_opus.get_silence_recovery_frames()
-				* 1000.0 / speaker.opus_sample_rate
-				if speaker.audio_stream_playback_opus else 0.0,
-		"speedup_recovery_ms": speaker.audio_stream_playback_opus.get_speedup_recovery_frames()
-				* 1000.0 / speaker.opus_sample_rate
-				if speaker.audio_stream_playback_opus else 0.0,
-		"playout_timeline_offset_ms": speaker.playout_timeline_offset_usec / 1000.0,
-		"playout_timeline_base_offset_ms": \
-				speaker.playout_timeline_base_offset_usec / 1000.0,
-		"playout_timeline_candidate_deviation_ms": \
-				speaker.playout_timeline_candidate_deviation_usec / 1000.0,
-		"playout_timeline_max_deviation_ms": \
-				speaker.playout_timeline_max_deviation_usec / 1000.0,
-		"source_tail_time_usec": speaker.get_source_tail_time_usec(),
-		"expected_queue_ms": speaker.get_expected_playout_lag_usec() / 1000.0,
-		"usec_buffer_residual_ms": speaker.get_timing_buffer_residual_usec() / 1000.0,
-		"origin_overrun_ms": maxf(0.0, -committed_packet_time_ms),
+		"playout_recovery_target_ms": speaker.playout_recovery_target_frames * frame_ms,
+		"recovery_pending_ms": playback.get_playout_recovery_remaining_frames() * frame_ms if playback else 0.0,
+		"silence_recovery_ms": playback.get_silence_recovery_frames() * frame_ms if playback else 0.0,
+		"speedup_recovery_ms": playback.get_speedup_recovery_frames() * frame_ms if playback else 0.0,
+		"playout_timeline_offset_ms": playout_timeline_offset_usec / 1000.0,
+		"playout_timeline_base_offset_ms": playout_timeline_base_offset_usec / 1000.0,
+		"playout_timeline_candidate_deviation_ms": playout_timeline_candidate_deviation_usec / 1000.0,
+		"playout_timeline_max_deviation_ms": playout_timeline_max_deviation_usec / 1000.0,
+		"source_tail_time_usec": get_source_tail_time_usec(),
+		"expected_queue_ms": get_expected_playout_lag_usec() / 1000.0,
+		"usec_buffer_residual_ms": get_timing_buffer_residual_usec() / 1000.0,
+		"origin_overrun_ms": maxf(0.0, -pcm_tail_boundary_ms),
 		"arrival_sparks_offscreen_left": arrival_spark_offscreen_left_count,
 		"arrival_sparks_offscreen_right": arrival_spark_offscreen_right_count,
 		"audible_timeline_offscreen_right": audible_timeline_offscreen_right,
-		"audible_timeline_offscreen_right_count": \
-				audible_timeline_offscreen_right_count,
+		"audible_timeline_offscreen_right_count": audible_timeline_offscreen_right_count,
 		"pcm_tail_boundary_ms": pcm_tail_boundary_ms,
-		"committed_packet_time_ms": committed_packet_time_ms,
-		"buffer_left_time_ms": committed_packet_time_ms,
+		"committed_packet_time_ms": pcm_tail_boundary_ms,
+		"buffer_left_time_ms": pcm_tail_boundary_ms,
 		"acquisition_width_ms": TwoVoipPacket.ACQUISITION_TIME_ESTIMATE * 1000.0,
 		"acquisition_tolerance_ms": acquisition_time_tolerance * 1000.0,
 		"output_latency_ms": speaker.audioserveroutputlatency * 1000.0,
 		"queue_frames": ring_queue_frames,
-		"available_frames": speaker.audio_stream_playback_opus.available_space_frames()
-				if speaker.audio_stream_playback_opus else -1,
+		"available_frames": playback.available_space_frames() if playback else -1,
 		"tail_frame": speaker.tailframenumber,
 		"ring_read_frame": ring_read_frame,
 		"playback_start_frame": speaker.playbackstartframenumber,
@@ -466,28 +593,25 @@ func anomaly_snapshot(reason: String, queue_ms: float,
 		"source_next_frame_count": speaker.source_next_frame_count,
 		"source_next_frame_time_usec": speaker.source_next_frame_time_usec,
 		"source_packet_first_frame_time_usec": speaker.source_packet_first_frame_time_usec,
-		"restart_count": speaker.playback_restart_count,
-		"playback_clock_stall_count": speaker.playback_clock_stall_count,
-		"playback_clock_stall_total_ms": speaker.playback_clock_stall_total_usec / 1000.0,
-		"playback_clock_last_stall_ms": speaker.playback_clock_last_stall_usec / 1000.0,
-		"drop_count": speaker.dropped_packet_count,
-		"duplicate_count": speaker.duplicate_packet_count,
-		"missing_packet_count": speaker.missing_packet_count,
-		"fec_recovery_count": speaker.fec_recovery_count,
-		"loss_silence_count": speaker.loss_silence_count,
+		"restart_count": _episode.playback_restart_count,
+		"playback_clock_stall_count": _episode.playback_clock_stall_count,
+		"playback_clock_stall_total_ms": _episode.playback_clock_stall_total_usec / 1000.0,
+		"playback_clock_last_stall_ms": _episode.playback_clock_last_stall_usec / 1000.0,
+		"drop_count": _episode.dropped_packet_count,
+		"duplicate_count": _episode.duplicate_packet_count,
+		"missing_packet_count": _episode.missing_packet_count,
+		"fec_recovery_count": _episode.fec_recovery_count,
+		"loss_silence_count": _episode.loss_silence_count,
 		"preheader_held_count": speaker.get_preheader_packet_count(),
-		"preheader_wrong_parity_discards": \
-				speaker.preheader_wrong_parity_discard_count,
+		"preheader_wrong_parity_discards": _episode.preheader_wrong_parity_discard_count,
 		"fabricated_start_active": speaker.fabricated_start_active,
-		"fabricated_start_count": speaker.fabricated_start_count,
-		"fabricated_start_confirmation_count": \
-				speaker.fabricated_start_confirmation_count,
-		"missing_footer_timeout_count": speaker.missing_footer_timeout_count,
-		"mid_time_error_count": speaker.mid_time_error_count,
-		"delayed_mid_audio_count": speaker.delayed_mid_audio_count,
+		"fabricated_start_count": fabricated_start_count,
+		"fabricated_start_confirmation_count": fabricated_start_confirmation_count,
+		"missing_footer_timeout_count": missing_footer_timeout_count,
+		"mid_time_error_count": _episode.mid_time_error_count,
+		"delayed_mid_audio_count": _episode.delayed_mid_audio_count,
 		"player_playing": bool(speaker.audioplayeropus and speaker.audioplayeropus.playing),
-		"playback_playing": bool(speaker.audio_stream_playback_opus
-				and speaker.audio_stream_playback_opus.is_playing()),
+		"playback_playing": bool(playback and playback.is_playing()),
 		"previous_trigger": diagnostic_trigger,
 	}
 
@@ -592,14 +716,74 @@ func update_display(delta: float):
 	_update_usec_consistency(queue_ms, ring_queue_frames, ring_read_frame)
 
 
+func _set_playout_timeline_offset(source_tail_time_usec: int,
+		local_time_usec := 0, episode_start_reference := false):
+	var playback = speaker.audio_stream_playback_opus
+	_episode.silence_recovery_baseline = playback.get_silence_recovery_frames()
+	_episode.speedup_recovery_baseline = playback.get_speedup_recovery_frames()
+	if episode_start_reference:
+		_episode.initial_source_clock_offset_revision_count = speaker.source_clock_offset_revision_count
+	var now_usec := local_time_usec if local_time_usec != 0 else \
+			Time.get_ticks_usec()
+	var candidate_offset_usec := now_usec \
+			+ roundi(speaker.get_playout_lag_time() * 1000000.0) - source_tail_time_usec
+	if not playout_timeline_base_offset_valid and not episode_start_reference:
+		# A MID or local restart can create playback before the first audio packet.
+		# It may position that temporary playback, but cannot establish the durable
+		# episode-to-episode relation.
+		provisional_offset_usec = candidate_offset_usec
+		return
+	if not playout_timeline_base_offset_valid:
+		playout_timeline_base_offset_usec = candidate_offset_usec
+		playout_timeline_base_offset_valid = true
+	elif episode_start_reference:
+		playout_timeline_candidate_deviation_usec = \
+				candidate_offset_usec - playout_timeline_base_offset_usec
+		playout_timeline_max_deviation_usec = maxi(
+				playout_timeline_max_deviation_usec,
+				absi(playout_timeline_candidate_deviation_usec))
+		if absi(playout_timeline_candidate_deviation_usec) \
+				>= speaker.SOURCE_CLOCK_REFERENCE_DEBUG_TOLERANCE_USEC:
+			push_error("TwoVoIP playout offset candidate changed by %+.3f ms; holding %.3f ms base" % [
+					playout_timeline_candidate_deviation_usec / 1000.0,
+					playout_timeline_base_offset_usec / 1000.0])
+			set_trigger("playout offset discontinuity %+.1f ms (held)" \
+					% (playout_timeline_candidate_deviation_usec / 1000.0))
+		elif absi(playout_timeline_candidate_deviation_usec) \
+				> speaker.SOURCE_CLOCK_REFERENCE_TUNING_TOLERANCE_USEC:
+			push_warning("TwoVoIP playout offset candidate differs by %+.3f ms; holding %.3f ms base" % [
+					playout_timeline_candidate_deviation_usec / 1000.0,
+					playout_timeline_base_offset_usec / 1000.0])
+
+func get_source_tail_time_usec() -> int:
+	if speaker.source_next_frame_time_usec == 0 or speaker.opusframesize <= 0:
+		return 0
+	var source_anchor_frame: int = speaker.source_next_frame_count * speaker.opusframesize
+	return speaker.source_next_frame_time_usec + roundi(
+			(speaker.tailframenumber - source_anchor_frame) * 1000000.0 / speaker.opus_sample_rate)
+
+func get_expected_playout_lag_usec() -> int:
+	var source_tail_time_usec := get_source_tail_time_usec()
+	if source_tail_time_usec == 0 or playout_timeline_offset_usec == 0:
+		return 0
+	var now_usec := Time.get_ticks_usec()
+	return source_tail_time_usec + playout_timeline_offset_usec - now_usec
+
+func get_timing_buffer_residual_usec() -> int:
+	if speaker.audio_stream_playback_opus == null:
+		return 0
+	return roundi(speaker.get_playout_lag_time() * 1000000.0) \
+			- get_expected_playout_lag_usec()
+
+
 func _get_audible_timeline_ms() -> float:
-	if speaker.playout_timeline_base_offset_valid \
+	if playout_timeline_base_offset_valid \
 			and speaker.source_clock_offset_bound_valid:
 		# The playout offset contains both the inter-computer clock relation and
 		# the source-to-audible journey. Subtracting the current clock estimate
 		# leaves the measured red timeline. A clock-bound revision therefore moves
 		# red and yellow together while the independently drawn target stays fixed.
-		return (speaker.playout_timeline_offset_usec \
+		return (playout_timeline_offset_usec \
 				- speaker.source_clock_offset_estimate_usec) / 1000.0
 	return _get_target_timeline_ms()
 
@@ -665,7 +849,7 @@ func _update_usec_consistency(queue_ms: float,
 	if not speaker.inopusstream or speaker.playingrecording:
 		timing_buffer_mismatching = false
 		return
-	var residual_ms: float = speaker.get_timing_buffer_residual_usec() / 1000.0
+	var residual_ms: float = get_timing_buffer_residual_usec() / 1000.0
 	var mismatching := absf(residual_ms) > timing_buffer_tolerance * 1000.0
 	if mismatching and not timing_buffer_mismatching:
 		timing_buffer_mismatch_count += 1

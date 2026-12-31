@@ -29,9 +29,12 @@ class TwoVoipConditioner : public RefCounted {
     webrtc::AudioProcessing::Config config;
     webrtc::StreamConfig input_config, output_config;
     std::vector<float> render_mono;
-
-    bool process_voice(const PackedVector2Array &render_frames, float *output);
 #endif
+
+    void clear_voice();
+    Error initialize_voice(int chunk_ms, int input_rate, int output_rate);
+    bool process_voice(const PackedVector2Array &render_frames, float *output);
+    void reset_voice();
 
 protected:
     static void _bind_methods();
